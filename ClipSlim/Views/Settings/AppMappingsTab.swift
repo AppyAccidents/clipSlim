@@ -2,7 +2,7 @@ import SwiftUI
 
 struct AppMappingsTab: View {
     @Environment(AppViewModel.self) private var viewModel
-    @State private var contextService = ContextAwareService()
+    private var contextService: ContextAwareService { viewModel.contextAwareService }
     @State private var newBundleID = ""
     @State private var newAppName = ""
     @State private var newPreset: OptimizationPreset = .webQuality
@@ -43,6 +43,11 @@ struct AppMappingsTab: View {
                 }
             }
 
+            VibeSettingsCard(title: "Paste Destination", icon: "arrow.right.doc.on.clipboard") {
+                Toggle("Use these rules for the app you paste into", isOn: viewModel.settings.destinationPresetsEnabledBinding)
+                VibeHintText(text: "Copy an image, then switch apps. It is re-optimized from the original for that app. For websites, pick a preset in the menu bar.")
+            }
+
             VibeSettingsCard(title: "Add Rule", icon: "plus.circle") {
                 TextField("Bundle ID", text: $newBundleID)
                     .textFieldStyle(.roundedBorder)
@@ -66,9 +71,6 @@ struct AppMappingsTab: View {
                 }
                 .buttonStyle(.bordered)
             }
-        }
-        .onAppear {
-            contextService.loadMappings(from: viewModel.settings)
         }
     }
 }

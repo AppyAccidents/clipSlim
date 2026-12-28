@@ -40,6 +40,7 @@ final class ProcessingCoordinator {
     var statsService: StatsService?
     var clipboardHistoryService: ClipboardHistoryService?
     var duplicateHashService: DuplicateHashService?
+    var destinationPresetService: DestinationPresetService?
 
     var onEventRecorded: ((OptimizationEvent) -> Void)?
     var currentFrontmostBundleID: () -> String = { "" }
@@ -85,6 +86,11 @@ final class ProcessingCoordinator {
         isProcessing = true
         lastError = nil
         defer { isProcessing = false }
+
+        // Taken before any await, so a copy made while we optimize is not overwritten.
+        let startChangeCount = NSPasteboard.general.changeCount
+        let isForcedTransformation = outputFormatOverride != nil || targetDimensions != nil
+        if source == .clipboard { destinationPresetService?.end() }
 
         do {
             let sourceBundleID = sourceBundleID ?? currentFrontmostBundleID()
@@ -187,12 +193,14 @@ final class ProcessingCoordinator {
             // Lossless skip guard: if optimized is larger or equal, use original
             if settings.selectedPreset == .lossless && result.optimizedSize >= result.originalSize {
                 log.app("Lossless mode: optimized (\(result.optimizedSize)) >= original (\(result.originalSize)), skipping")
+                if source == .clipboard && !isForcedTransformation {
+                    await trackForDestination(original: data, written: nil, sourceBundleID: sourceBundleID, changeCount: startChangeCount)
+                }
                 return
             }
 
             var bestData = optimizedData
             var bestResult = result
-            let isForcedTransformation = outputFormatOverride != nil || targetDimensions != nil
 
             if !isMeaningfulSavings(result), !isForcedTransformation {
                 let preferredCandidate = config.outputFormatOverride ?? settings.preferredOutputFormat
@@ -240,6 +248,9 @@ final class ProcessingCoordinator {
 
             guard isForcedTransformation || isMeaningfulSavings(bestResult) else {
                 log.app("Skipping: optimized output is not smaller (\(bestResult.formattedOriginalSize) -> \(bestResult.formattedOptimizedSize), \(String(format: "%.2f", bestResult.savingsPercentage))%)")
+                if source == .clipboard {
+                    await trackForDestination(original: data, written: nil, sourceBundleID: sourceBundleID, changeCount: startChangeCount)
+                }
                 return
             }
 
@@ -289,6 +300,10 @@ final class ProcessingCoordinator {
             }
 
             if source == .clipboard {
+                guard NSPasteboard.general.changeCount == startChangeCount else {
+                    log.app("Clipboard changed during optimization, discarding result")
+                    return
+                }
                 clipboardWatcher.writeToPasteboard(data: bestData, format: bestResult.format)
                 if !isFocusMode {
                     var item = OverlayItem(
@@ -316,6 +331,11 @@ final class ProcessingCoordinator {
                     format: bestResult.format,
                     sourceBundleID: sourceBundleID
                 )
+
+                // A one-off format or size choice stays as the user made it.
+                if !isForcedTransformation {
+                    await trackForDestination(original: data, written: bestData, sourceBundleID: sourceBundleID, changeCount: NSPasteboard.general.changeCount)
+                }
             }
 
             let event = OptimizationEvent(
@@ -966,6 +986,85 @@ final class ProcessingCoordinator {
         } catch {
             lastError = error.localizedDescription
             log.error("SVG processing failed: \(error.localizedDescription)", category: "svg")
+        }
+    }
+
+    // MARK: - Destination Presets
+
+    /// Keeps "copy optimized", undo and save-as pointing at what was actually put on the clipboard.
+    func commitDestinationWrite(original: DestinationPresetService.Payload, written: DestinationPresetService.Payload) {
+        lastOriginalData = original.data
+        lastOptimizedData = written.data
+        lastOptimizedFormat = ImageFormat.allCases.first { $0.utType == written.type.rawValue } ?? detectFormat(from: written.data)
+    }
+
+    private func trackForDestination(original: Data, written: Data?, sourceBundleID: String, changeCount: Int) async {
+        guard let service = destinationPresetService,
+              NSPasteboard.general.changeCount == changeCount,
+              let originalPayload = DestinationPresetService.payload(for: original),
+              let baseline = written.map(DestinationPresetService.payload(for:)) ?? originalPayload else { return }
+        service.begin(original: originalPayload, baseline: baseline, sourceBundleID: sourceBundleID)
+        // Not awaited: the rest of this pass (stats, saving) must not wait on a second encode.
+        let frontmost = currentFrontmostBundleID()
+        Task { await service.applyIfAlreadySwitched(to: frontmost) }
+    }
+
+    func destinationPayload(
+        for original: DestinationPresetService.Payload,
+        preset: OptimizationPreset
+    ) async -> DestinationPresetService.Payload? {
+        let data = original.data
+        let steps = settings.enabledPipelineSteps
+        let isCustom = preset == .custom
+
+        var format: ImageFormat?
+        if settings.smartFormatEnabled && steps.contains(.convertFormat) {
+            let formatConfig = FormatSelector.FormatSelectorConfig(from: settings)
+            format = await Task.detached(priority: .utility) {
+                let hasAlpha = ImageOptimizer.shared.inspect(data: data)?.hasAlpha ?? false
+                let classification = ImageClassifier.shared.classify(data: data)
+                return FormatSelector.shared.recommendFormat(classification: classification, hasAlpha: hasAlpha, config: formatConfig)
+            }.value
+        }
+
+        var quality = isCustom ? settings.customQuality : preset.quality
+        if settings.overridePresetQuality { quality = settings.globalQualityValue }
+        let stripMetadata = steps.contains(.stripMetadata) && (isCustom ? settings.customStripMetadata : preset.stripMetadata)
+        // The destination preset decides stripping, not the preset selected in the menu.
+        let metadataPolicy: MetadataPolicy = !stripMetadata ? .keepAll
+            : settings.metadataPolicyData.isEmpty ? .fromLegacy(stripMetadata: true)
+            : settings.currentMetadataPolicy
+
+        let config = ImageOptimizer.OptimizationConfig(
+            quality: steps.contains(.compress) ? quality : 1.0,
+            maxDimension: steps.contains(.resize) ? (isCustom ? settings.customMaxDimension : preset.maxDimension) : Int.max,
+            stripMetadata: stripMetadata,
+            allowTransparencyLoss: isCustom ? settings.customAllowTransparencyLoss : preset.allowTransparencyLoss,
+            preferredFormat: settings.preferredOutputFormat,
+            preserveAlphaByForcingPNG: settings.preserveAlphaByForcingPNG,
+            outputFormatOverride: format,
+            metadataPolicy: metadataPolicy
+        )
+
+        do {
+            var (optimized, result) = try await OptimizationDispatch.run {
+                try await ImageOptimizer.shared.optimize(data: data, config: config)
+            }
+            var payload = original
+            if isMeaningfulSavings(result) {
+                let watermark = settings.currentWatermarkConfig
+                if watermark.enabled {
+                    let unmarked = optimized
+                    optimized = try await Task.detached(priority: .utility) {
+                        try WatermarkService.shared.apply(to: unmarked, config: watermark)
+                    }.value
+                }
+                payload = DestinationPresetService.payload(for: optimized) ?? original
+            }
+            return payload
+        } catch {
+            log.error("Destination preset failed: \(error.localizedDescription)", category: "optimizer")
+            return nil
         }
     }
 

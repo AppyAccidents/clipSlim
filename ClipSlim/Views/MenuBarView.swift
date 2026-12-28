@@ -31,6 +31,11 @@ struct MenuBarView: View {
 
             VibeDivider()
 
+            if viewModel.settings.destinationPresetsEnabled {
+                destinationSection
+                VibeDivider()
+            }
+
             statsSection
 
             VibeDivider()
@@ -131,6 +136,23 @@ struct MenuBarView: View {
         }
         .padding(.horizontal, VibeCheckTheme.Spacing.lg)
         .padding(.vertical, VibeCheckTheme.Spacing.md)
+    }
+
+    private var destinationSection: some View {
+        let service = viewModel.destinationPresetService
+        return Picker("Paste this image as", selection: Binding(
+            get: { service.overridePreset },
+            set: { viewModel.setDestinationOverride($0) }
+        )) {
+            Text("Follow app rules").tag(OptimizationPreset?.none)
+            ForEach(OptimizationPreset.allCases, id: \.self) { preset in
+                Text(preset.rawValue).tag(OptimizationPreset?.some(preset))
+            }
+        }
+        .disabled(!service.hasSession)
+        .font(VibeCheckTheme.Typography.caption)
+        .padding(.horizontal, VibeCheckTheme.Spacing.lg)
+        .padding(.vertical, VibeCheckTheme.Spacing.sm)
     }
 
     private var statsSection: some View {

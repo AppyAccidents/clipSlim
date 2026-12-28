@@ -2,6 +2,10 @@
 
 A production-grade macOS menubar app that automatically optimizes images copied to the clipboard, and optionally optimizes images in a watched folder. All processing is local-only — no data ever leaves your device.
 
+## Paste destination presets
+
+Off by default. Turn it on in Settings under App Rules. After you copy a still image, switching to an app with a rule re-optimizes the original for that app; switching to an app without one restores the copy-time result. For websites, choose a preset in the menu bar. A newer copy is never overwritten. No keystrokes are read and no new permissions are needed. If you paste before re-optimizing finishes, you get the previous version.
+
 ## Features
 
 - **Clipboard Optimization** — Automatically detects and optimizes images on the clipboard

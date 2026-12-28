@@ -22,6 +22,7 @@ final class AppViewModel {
     let quickResizePanelService = QuickResizePanelService()
     let quickCropPanelService = QuickCropPanelService()
     let contextAwareService = ContextAwareService()
+    let destinationPresetService = DestinationPresetService()
 
     private(set) var events: [OptimizationEvent] = []
     private(set) var totalSaved: Int = 0
@@ -103,10 +104,35 @@ final class AppViewModel {
             self?.recordEvent(event)
         }
         contextAwareService.loadMappings(from: settings)
+        wireDestinationPresets()
 
         // StatsService and ClipboardHistoryService need ModelContext,
         // which is available after modelContainer is created.
         // They are wired lazily in startServices().
+    }
+
+    private func wireDestinationPresets() {
+        processingCoordinator.destinationPresetService = destinationPresetService
+        destinationPresetService.isEnabled = { [weak self] in
+            guard let settings = self?.settings else { return false }
+            return settings.destinationPresetsEnabled && settings.clipboardWatchEnabled && !settings.isPausedNow
+        }
+        destinationPresetService.presetForApp = { [weak self] bundleID in
+            guard let self, !self.settings.excludedBundleIDs.contains(bundleID) else { return nil }
+            return self.contextAwareService.suggestedPreset(for: bundleID)?.preset
+        }
+        destinationPresetService.transform = { [weak self] original, preset in
+            await self?.processingCoordinator.destinationPayload(for: original, preset: preset)
+        }
+        destinationPresetService.didWrite = { [weak self] original, written in
+            self?.processingCoordinator.commitDestinationWrite(original: original, written: written)
+            self?.clipboardWatcher.updateHashTracking(data: written.data)
+        }
+    }
+
+    func setDestinationOverride(_ preset: OptimizationPreset?) {
+        let frontmost = currentFrontmostBundleID()
+        Task { await destinationPresetService.setOverride(preset, frontmostBundleID: frontmost) }
     }
 
     private func wireSwiftDataServices() {
@@ -236,7 +262,12 @@ final class AppViewModel {
             log.app("No optimized image available")
             return
         }
-        clipboardWatcher.writeToPasteboard(data: data, format: processingCoordinator.lastOptimizedFormat)
+        if let optimized = DestinationPresetService.payload(for: data) {
+            // May be the untouched original (e.g. TIFF) when a destination preset saved nothing.
+            clipboardWatcher.writeToPasteboard(data: data, type: optimized.type)
+        } else {
+            clipboardWatcher.writeToPasteboard(data: data, format: processingCoordinator.lastOptimizedFormat)
+        }
         log.app("Copied last optimized image to clipboard (Option+1)")
     }
 
@@ -249,7 +280,13 @@ final class AppViewModel {
             log.app("No original image available for undo")
             return
         }
-        clipboardWatcher.writeToPasteboard(data: data, format: processingCoordinator.lastOriginalFormat)
+        destinationPresetService.end()
+        if let original = DestinationPresetService.payload(for: data) {
+            // Write the original under its own type (TIFF stays TIFF).
+            clipboardWatcher.writeToPasteboard(data: data, type: original.type)
+        } else {
+            clipboardWatcher.writeToPasteboard(data: data, format: processingCoordinator.lastOriginalFormat)
+        }
         log.app("Undo restored original image payload")
         overlayService.dismiss()
     }
@@ -790,8 +827,14 @@ final class AppViewModel {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.updateFrontmostBundleID()
-                self?.reconcileWatcherState()
+                guard let self else { return }
+                self.updateFrontmostBundleID()
+                self.reconcileWatcherState()
+                let bundleID = self.currentFrontmostBundleID()
+                // Opening ClipSlim itself is not choosing a paste destination.
+                if bundleID != Bundle.main.bundleIdentifier {
+                    await self.destinationPresetService.destinationDidChange(to: bundleID)
+                }
             }
         }
     }

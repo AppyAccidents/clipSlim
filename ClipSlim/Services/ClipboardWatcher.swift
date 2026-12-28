@@ -64,10 +64,6 @@ final class ClipboardWatcher {
     }
 
     func writeToPasteboard(data: Data, format: ImageFormat) {
-        isWritingToPasteboard = true
-        let pb = NSPasteboard.general
-        pb.clearContents()
-
         let pasteboardType: NSPasteboard.PasteboardType = {
             switch format {
             case .png:
@@ -80,14 +76,21 @@ final class ClipboardWatcher {
                 return NSPasteboard.PasteboardType(ImageFormat.avif.utType)
             }
         }()
-        pb.setData(data, forType: pasteboardType)
+        writeToPasteboard(data: data, type: pasteboardType)
+    }
+
+    func writeToPasteboard(data: Data, type: NSPasteboard.PasteboardType) {
+        isWritingToPasteboard = true
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setData(data, forType: type)
 
         lastSeenChangeCount = pb.changeCount
         lastWrittenHash = sha256(data)
         lastChangeDate = Date()
         isWritingToPasteboard = false
 
-        log.clipboard("Wrote optimized \(format.rawValue) to pasteboard (changeCount: \(lastSeenChangeCount))")
+        log.clipboard("Wrote \(type.rawValue) to pasteboard (changeCount: \(lastSeenChangeCount))")
     }
 
     /// Public convenience to read current image data from the general pasteboard.
