@@ -102,7 +102,7 @@ final class ImageOptimizer: Sendable {
             } else {
                 hasAlpha = false
             }
-            let outputFormat = decideOutputFormat(hasAlpha: hasAlpha, config: config)
+            var outputFormat = decideOutputFormat(hasAlpha: hasAlpha, config: config)
 
             let cgImage: CGImage
             if let targetDimensions = config.targetDimensions {
@@ -163,10 +163,14 @@ final class ImageOptimizer: Sendable {
                 outputData = try encodeJPEG(image: finalImage, quality: config.quality, config: config, source: source)
             case .png:
                 outputData = try encodePNG(image: finalImage, config: config, source: source)
-            case .webp:
-                outputData = try encodeWebP(image: finalImage, quality: config.quality, config: config, source: source)
-            case .avif:
-                outputData = try encodeAVIF(image: finalImage, quality: config.quality, config: config, source: source)
+            case .webp, .avif:
+                if let encoded = encodeWithSystemEncoder(format: outputFormat, image: finalImage, config: config, source: source) {
+                    outputData = encoded
+                } else {
+                    // Report the fallback to every consumer, including file naming and history.
+                    outputFormat = .jpeg
+                    outputData = try encodeJPEG(image: finalImage, quality: config.quality, config: config, source: source)
+                }
             }
 
             let duration = CFAbsoluteTimeGetCurrent() - startTime
@@ -262,7 +266,7 @@ final class ImageOptimizer: Sendable {
         }
     }
 
-    private func getImageDimensions(source: CGImageSource) -> (width: Int, height: Int) {
+    func getImageDimensions(source: CGImageSource) -> (width: Int, height: Int) {
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
             return (0, 0)
         }
@@ -443,15 +447,16 @@ final class ImageOptimizer: Sendable {
         return data as Data
     }
 
-    private func encodeWebP(image: CGImage, quality: Double, config: OptimizationConfig, source: CGImageSource) throws -> Data {
+    private func encodeWithSystemEncoder(
+        format: ImageFormat, image: CGImage, config: OptimizationConfig, source: CGImageSource
+    ) -> Data? {
         let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, UTType.webP.identifier as CFString, 1, nil) else {
-            // WebP encoding not available — fall back to JPEG
-            return try encodeJPEG(image: image, quality: quality, config: config, source: source)
+        guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, format.utType as CFString, 1, nil) else {
+            return nil
         }
 
         var options: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: quality,
+            kCGImageDestinationLossyCompressionQuality: config.quality,
             kCGImageDestinationEmbedThumbnail: false
         ]
 
@@ -465,8 +470,7 @@ final class ImageOptimizer: Sendable {
                 }
                 CGImageDestinationAddImage(destination, image, mergedOptions as CFDictionary)
                 guard CGImageDestinationFinalize(destination) else {
-                    // Finalization failed — fall back to JPEG
-                    return try encodeJPEG(image: image, quality: quality, config: config, source: source)
+                    return nil
                 }
                 return data as Data
             }
@@ -483,55 +487,7 @@ final class ImageOptimizer: Sendable {
         CGImageDestinationAddImage(destination, image, options as CFDictionary)
 
         guard CGImageDestinationFinalize(destination) else {
-            // Finalization failed — fall back to JPEG
-            return try encodeJPEG(image: image, quality: quality, config: config, source: source)
-        }
-
-        return data as Data
-    }
-
-    private func encodeAVIF(image: CGImage, quality: Double, config: OptimizationConfig, source: CGImageSource) throws -> Data {
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, ImageFormat.avif.utType as CFString, 1, nil) else {
-            // AVIF encoding not available — fall back to JPEG
-            return try encodeJPEG(image: image, quality: quality, config: config, source: source)
-        }
-
-        var options: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: quality,
-            kCGImageDestinationEmbedThumbnail: false
-        ]
-
-        if config.metadataPolicy.effectiveStripMetadata {
-            options[kCGImageDestinationOptimizeColorForSharing] = true
-        } else if config.metadataPolicy.requiresSelectiveFiltering {
-            if let filtered = filteredMetadata(from: source, policy: config.metadataPolicy) {
-                var mergedOptions = options
-                for (key, value) in filtered {
-                    mergedOptions[key] = value
-                }
-                CGImageDestinationAddImage(destination, image, mergedOptions as CFDictionary)
-                guard CGImageDestinationFinalize(destination) else {
-                    // Finalization failed — fall back to JPEG
-                    return try encodeJPEG(image: image, quality: quality, config: config, source: source)
-                }
-                return data as Data
-            }
-        } else {
-            if let metadata = CGImageSourceCopyMetadataAtIndex(source, 0, nil) {
-                let metadataOptions: [CFString: Any] = [
-                    kCGImageDestinationMergeMetadata: true,
-                    kCGImageDestinationMetadata: metadata
-                ]
-                CGImageDestinationSetProperties(destination, metadataOptions as CFDictionary)
-            }
-        }
-
-        CGImageDestinationAddImage(destination, image, options as CFDictionary)
-
-        guard CGImageDestinationFinalize(destination) else {
-            // Finalization failed — fall back to JPEG
-            return try encodeJPEG(image: image, quality: quality, config: config, source: source)
+            return nil
         }
 
         return data as Data

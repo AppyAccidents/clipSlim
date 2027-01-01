@@ -324,6 +324,80 @@ final class DestinationPresetServiceTests: XCTestCase {
         XCTAssertEqual(clipboard(), Data("newer".utf8))
     }
 
+    private func imageOverlay(format: ImageFormat = .jpeg) throws -> OverlayItem {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 12, pixelsHigh: 8, bitsPerSample: 8, samplesPerPixel: 3,
+            hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let source = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let jpeg = try XCTUnwrap(bitmap.representation(using: .jpeg, properties: [:]))
+        let result = OptimizationResult(
+            originalSize: source.count, optimizedSize: jpeg.count, format: format, duration: 0,
+            originalDimensions: (12, 8), optimizedDimensions: (12, 8)
+        )
+        return OverlayItem(originalData: source, optimizedData: jpeg, result: result,
+                           formatOverrideSelection: format, sourceAppBundleID: slack)
+    }
+
+    func testSaveAfterCropUsesVisiblePNGAndKeepsOriginalForUndo() async throws {
+        let coordinator = coordinatorWithTrackedImage()
+        coordinator.overlayService = OverlayService()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for shape in CropShape.allCases {
+            let item = try imageOverlay()
+            coordinator.overlayService.updateContent(item)
+            let cropped = try shape == .square
+                ? ImageOptimizer.shared.cropToSquare(data: item.originalData, side: 20)
+                : ImageOptimizer.shared.cropToCircle(data: item.originalData, radius: 3)
+            XCTAssertTrue(coordinator.commitOverlayCrop(
+                cropped, for: item, duration: 0.1, clipboardChangeCount: pasteboard.changeCount
+            ))
+            let visible = try XCTUnwrap(coordinator.overlayService.currentItem)
+            XCTAssertEqual(visible.optimizedData, cropped)
+            XCTAssertEqual(visible.result.optimizedDimensions.width, shape == .square ? 8 : 6)
+            XCTAssertEqual(visible.result.optimizedSize, cropped.count)
+            XCTAssertEqual(visible.formatOverrideSelection, .png)
+            XCTAssertEqual(visible.sourceAppBundleID, item.sourceAppBundleID)
+            XCTAssertEqual(pasteboard.data(forType: .png), cropped)
+            let url = try await SaveCoordinator.shared.writeOverlayItem(visible, to: directory)
+            XCTAssertEqual(url.pathExtension, "png")
+            XCTAssertEqual(try Data(contentsOf: url), cropped)
+            XCTAssertTrue(coordinator.undoLastOptimization())
+            XCTAssertEqual(pasteboard.data(forType: .png), item.originalData)
+        }
+    }
+
+    func testStaleCropCannotReplaceNewOverlayOrClipboard() throws {
+        let coordinator = coordinatorWithTrackedImage()
+        coordinator.overlayService = OverlayService()
+        let item = try imageOverlay()
+        coordinator.overlayService.updateContent(item)
+        let count = pasteboard.changeCount
+        let crop = try ImageOptimizer.shared.cropToSquare(data: item.originalData, side: 4)
+        copy(Payload(data: Data("new".utf8), type: .string))
+        XCTAssertFalse(coordinator.commitOverlayCrop(crop, for: item, duration: 0, clipboardChangeCount: count))
+        XCTAssertEqual(coordinator.overlayService.currentItem?.optimizedData, item.optimizedData)
+        let next = try imageOverlay()
+        coordinator.overlayService.updateContent(next)
+        XCTAssertFalse(coordinator.commitOverlayCrop(
+            crop, for: item, duration: 0, clipboardChangeCount: pasteboard.changeCount
+        ))
+        XCTAssertEqual(coordinator.overlayService.currentItem?.id, next.id)
+        XCTAssertEqual(pasteboard.string(forType: .string), "new")
+    }
+
+    func testSaveUsesJPEGExtensionWhenWebPEncoderFallsBack() async throws {
+        let item = try imageOverlay(format: .webp)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = try await SaveCoordinator.shared.writeOverlayItem(item, to: directory)
+        XCTAssertEqual(url.pathExtension, "jpg")
+        XCTAssertEqual(try Data(contentsOf: url), item.optimizedData)
+    }
+
     func testOverlaySaveUsesDisplayedBytesAndExtensionAfterFolderJob() async throws {
         let coordinator = coordinatorWithTrackedImage()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

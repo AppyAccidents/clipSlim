@@ -462,12 +462,14 @@ final class AppViewModel {
     }
 
     func applyOneOffCrop(shape: CropShape, size: Int) {
-        guard let data = overlayService.currentItem?.originalData else { return }
+        guard let item = overlayService.currentItem else { return }
+        let data = item.originalData
         let clampedSize = min(max(size, 1), 8192)
         let changeCount = clipboardWatcher.changeCount
         Task {
-            guard clipboardWatcher.changeCount == changeCount else { return }
+            guard clipboardWatcher.changeCount == changeCount, overlayService.currentItem?.id == item.id else { return }
             do {
+                let start = CFAbsoluteTimeGetCurrent()
                 let croppedData: Data
                 let cropSuffix: String
                 switch shape {
@@ -478,8 +480,8 @@ final class AppViewModel {
                     croppedData = try ImageOptimizer.shared.cropToCircle(data: data, radius: clampedSize / 2)
                     cropSuffix = "circle"
                 }
-                guard processingCoordinator.commitImageResult(
-                    original: data, optimized: croppedData, format: .png, clipboardChangeCount: changeCount
+                guard processingCoordinator.commitOverlayCrop(
+                    croppedData, for: item, duration: CFAbsoluteTimeGetCurrent() - start, clipboardChangeCount: changeCount
                 ) else { return }
                 Task {
                     await SaveCoordinator.shared.saveToDisk(

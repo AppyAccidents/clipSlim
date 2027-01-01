@@ -200,6 +200,16 @@ final class ImageOptimizerTests: XCTestCase {
         XCTAssertFalse(ImageOptimizer.requiresVisibleTransparencyCheck(config: overridePNGConfig))
     }
     
+    func testWebPRequestReportsTheEncodedFormatEvenOnJPEGFallback() async throws {
+        let png = try XCTUnwrap(makeTestPNG())
+        let config = ImageOptimizer.OptimizationConfig(outputFormatOverride: .webp)
+        let (data, result) = try await optimizer.optimize(data: png, config: config)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+        let actual = try XCTUnwrap(CGImageSourceGetType(source) as String?)
+        XCTAssertTrue([ImageFormat.webp.utType, ImageFormat.jpeg.utType].contains(actual))
+        XCTAssertEqual(result.format.utType, actual)
+    }
+
     func testOptimizeToAVIF() async throws {
         guard let pngData = makeTestPNG(width: 200, height: 200) else {
             XCTFail("Failed to create test PNG")

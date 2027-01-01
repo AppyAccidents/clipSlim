@@ -1002,6 +1002,27 @@ final class ProcessingCoordinator {
                      optimized: Payload(data: optimized, type: type), clipboardChangeCount: clipboardChangeCount)
     }
 
+    func commitOverlayCrop(_ cropped: Data, for item: OverlayItem, duration: TimeInterval, clipboardChangeCount: Int) -> Bool {
+        // A queued crop belongs to one overlay and one clipboard version.
+        guard overlayService.currentItem?.id == item.id,
+              let source = CGImageSourceCreateWithData(cropped as CFData, nil) else { return false }
+        let dimensions = optimizer.getImageDimensions(source: source)
+        guard dimensions.width > 0, dimensions.height > 0,
+              commitImageResult(original: item.originalData, optimized: cropped, format: .png,
+                                clipboardChangeCount: clipboardChangeCount) else { return false }
+
+        // The crop can be smaller than requested. Drop metadata for the previous encode.
+        let result = OptimizationResult(
+            originalSize: item.originalData.count, optimizedSize: cropped.count, format: .png,
+            duration: duration, originalDimensions: item.result.originalDimensions, optimizedDimensions: dimensions
+        )
+        overlayService.updateContent(OverlayItem(
+            originalData: item.originalData, optimizedData: cropped, result: result,
+            formatOverrideSelection: .png, sourceAppBundleID: item.sourceAppBundleID
+        ))
+        return true
+    }
+
     func commitImageResult(
         original: Data, optimized: Data, format: ImageFormat, clipboardChangeCount: Int?
     ) -> Bool {

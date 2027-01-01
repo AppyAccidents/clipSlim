@@ -94,7 +94,15 @@ final class SaveCoordinator {
 
     // PDFs use a placeholder image format in the overlay's size comparison.
     func writeOverlayItem(_ item: OverlayItem, to directory: URL) async throws -> URL {
-        let suffix = item.mediaType == .pdf ? "pdf" : item.result.format.fileExtension
+        // A requested format can fall back to JPEG when its encoder is unavailable.
+        let suffix: String
+        if item.mediaType == .pdf {
+            suffix = "pdf"
+        } else {
+            let type = DestinationPresetService.payload(for: item.optimizedData)?.type.rawValue
+            let encoded = ImageFormat.allCases.first { $0.utType == type }
+            suffix = (encoded ?? item.result.format).fileExtension
+        }
         let safeBase = safeFilenameBase(defaultName: "clipslim")
         let url = directory.appendingPathComponent("\(safeBase)_optimized.\(suffix)")
         let data = item.optimizedData

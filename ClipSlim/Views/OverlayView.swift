@@ -105,7 +105,7 @@ struct OverlayView: View {
             overlayService.onApplyFormatOverride?(.avif)
             return .handled
         }
-        .onChange(of: overlayService.currentItem?.result.optimizedSize) { _, _ in
+        .onChange(of: overlayService.currentItem?.id) { _, _ in
             syncSelectionFromCurrentItem()
         }
         .onChange(of: overlayService.currentItem?.optimizedData) { _, newData in
