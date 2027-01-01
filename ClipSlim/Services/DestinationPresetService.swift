@@ -29,6 +29,13 @@ final class DestinationPresetService {
 
     var hasSession: Bool { session != nil }
 
+    // Losing the clipboard invalidates Undo even after switching apps ends the session.
+    private(set) var undoInvalidated = false
+
+    func resetUndoInvalidation() {
+        undoInvalidated = false
+    }
+
     var isEnabled: () -> Bool = { false }
     var presetForApp: (String) -> OptimizationPreset? = { _ in nil }
     /// Returns the original payload when the preset saves nothing, or nil to leave the clipboard alone.
@@ -56,6 +63,7 @@ final class DestinationPresetService {
     func begin(original: Payload, baseline: Payload, sourceBundleID: String) {
         end()
         guard isEnabled() else { return }
+        resetUndoInvalidation()
         session = Session(
             original: original,
             baseline: baseline,
@@ -66,6 +74,9 @@ final class DestinationPresetService {
     }
 
     func end() {
+        if let session, pasteboard.changeCount != session.changeCount {
+            undoInvalidated = true
+        }
         generation += 1
         session = nil
         overridePreset = nil

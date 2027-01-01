@@ -9,7 +9,9 @@ final class ProcessingCoordinator {
     private(set) var isProcessing = false
     private(set) var lastError: String?
 
-    private(set) var lastOriginalData: Data?
+    private(set) var lastOriginalData: Data? {
+        didSet { destinationPresetService?.resetUndoInvalidation() }
+    }
     private(set) var lastOptimizedData: Data?
     private(set) var lastOptimizedFormat: ImageFormat = .jpeg
     private(set) var lastOriginalFormat: ImageFormat = .png
@@ -1008,7 +1010,8 @@ final class ProcessingCoordinator {
                 ?? detectFormat(from: original.data)
             return original
         }
-        guard let data = lastOriginalData else { return nil }
+        guard destinationPresetService?.undoInvalidated != true,
+              let data = lastOriginalData else { return nil }
         return DestinationPresetService.payload(for: data)
             ?? .init(data: data, type: NSPasteboard.PasteboardType(lastOriginalFormat.utType))
     }

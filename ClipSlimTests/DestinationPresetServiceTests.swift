@@ -201,7 +201,26 @@ final class DestinationPresetServiceTests: XCTestCase {
         copy(Payload(data: Data("newer".utf8), type: .string))
         XCTAssertNil(coordinator.originalForUndo())
         XCTAssertFalse(service.hasSession)
+        XCTAssertNil(coordinator.originalForUndo())
         XCTAssertEqual(clipboard(), Data("newer".utf8))
+
+        startSession()
+        XCTAssertEqual(coordinator.originalForUndo(), original)
+    }
+
+    func testAppSwitchAfterReplacementBlocksUndoUntilNewResult() async {
+        let coordinator = ProcessingCoordinator()
+        coordinator.destinationPresetService = service
+        coordinator.commitDestinationWrite(original: baseline, written: baseline)
+        startSession()
+        copy(Payload(data: Data("newer".utf8), type: .string))
+        await service.destinationDidChange(to: slack)
+        XCTAssertFalse(service.hasSession)
+        XCTAssertNil(coordinator.originalForUndo())
+        XCTAssertEqual(clipboard(), Data("newer".utf8))
+
+        coordinator.commitDestinationWrite(original: original, written: baseline)
+        XCTAssertEqual(coordinator.originalForUndo()?.data, original.data)
     }
 
     func testPayloadKeepsRealImageType() {
