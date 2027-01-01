@@ -76,19 +76,7 @@ struct OverlayView: View {
         }
         .onKeyPress(keys: [.init("c")], phases: .down) { press in
             if press.modifiers.contains(.command) {
-                if let data = overlayService.currentItem?.optimizedData,
-                   let format = overlayService.currentItem?.result.format {
-                    let pb = NSPasteboard.general
-                    pb.clearContents()
-                    let uti: String
-                    switch format {
-                    case .png: uti = "public.png"
-                    case .webp: uti = "org.webmproject.webp"
-                    case .avif: uti = "public.avif"
-                    default: uti = "public.jpeg"
-                    }
-                    pb.setData(data, forType: NSPasteboard.PasteboardType(uti))
-                }
+                overlayService.onCopyOptimized?()
                 return .handled
             }
             return .ignored

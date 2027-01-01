@@ -87,11 +87,14 @@ final class ClipboardWatcher {
     }
 
     @discardableResult
-    func writeToPasteboard(data: Data, type: NSPasteboard.PasteboardType) -> Int {
+    func writeToPasteboard(data: Data, type: NSPasteboard.PasteboardType) -> Int? {
         isWritingToPasteboard = true
         let pb = pasteboard
         pb.clearContents()
-        pb.setData(data, forType: type)
+        guard pb.setData(data, forType: type) else {
+            isWritingToPasteboard = false
+            return nil
+        }
 
         lastSeenChangeCount = pb.changeCount
         lastWrittenHash = sha256(data)

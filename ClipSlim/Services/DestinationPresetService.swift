@@ -29,22 +29,7 @@ final class DestinationPresetService {
 
     var hasSession: Bool { session != nil }
 
-    // Losing the clipboard invalidates Undo even after switching apps ends the session.
-    private var undoChangeCount: Int?
-    var undoInvalidated: Bool {
-        guard let undoChangeCount else { return false }
-        return pasteboard.changeCount != undoChangeCount
-    }
-
-    func resetUndoInvalidation() {
-        undoChangeCount = nil
-    }
-
-    /// A deliberate copy replaces the tracked image and becomes the new undo boundary.
-    func recordClipboardWrite(changeCount: Int) {
-        end()
-        undoChangeCount = changeCount
-    }
+    var clipboardChangeCount: Int { pasteboard.changeCount }
 
     var isEnabled: () -> Bool = { false }
     var presetForApp: (String) -> OptimizationPreset? = { _ in nil }
@@ -73,7 +58,6 @@ final class DestinationPresetService {
     func begin(original: Payload, baseline: Payload, sourceBundleID: String) {
         end()
         guard isEnabled() else { return }
-        resetUndoInvalidation()
         session = Session(
             original: original,
             baseline: baseline,
@@ -84,9 +68,6 @@ final class DestinationPresetService {
     }
 
     func end() {
-        if let session, pasteboard.changeCount != session.changeCount {
-            undoChangeCount = session.changeCount
-        }
         generation += 1
         session = nil
         overridePreset = nil
@@ -98,6 +79,18 @@ final class DestinationPresetService {
         defer { end() }
         guard let session, pasteboard.changeCount == session.changeCount else { return nil }
         return session.original
+    }
+
+    /// Do not let an older queued switch undo a newer activation or override.
+    func scheduleInitialSwitch(frontmost: @escaping () -> String) {
+        guard hasSession else { return }
+        let request = generation
+        Task { [weak self] in
+            guard let self, generation == request else { return }
+            let app = frontmost()
+            guard app != Bundle.main.bundleIdentifier else { return }
+            await applyIfAlreadySwitched(to: app)
+        }
     }
 
     /// For right after `begin`: the user may have switched apps while the copy was being optimized.
@@ -131,7 +124,10 @@ final class DestinationPresetService {
 
         var desired = active.baseline
         if let preset {
-            guard let transformed = await transform(active.original, preset) else { return }
+            guard let transformed = await transform(active.original, preset) else {
+                if request == generation, pasteboard.changeCount != active.changeCount { end() }
+                return
+            }
             desired = transformed
         }
 
@@ -143,7 +139,7 @@ final class DestinationPresetService {
         guard desired != latest.current else { return }
 
         pasteboard.clearContents()
-        pasteboard.setData(desired.data, forType: desired.type)
+        guard pasteboard.setData(desired.data, forType: desired.type) else { end(); return }
         latest.current = desired
         latest.changeCount = pasteboard.changeCount
         session = latest

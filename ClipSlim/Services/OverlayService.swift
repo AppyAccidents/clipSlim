@@ -63,6 +63,7 @@ struct OverlayItem {
 final class OverlayService {
     private(set) var currentItem: OverlayItem?
 
+    var onCopyOptimized: (() -> Void)?
     var onUndo: (() -> Void)?
     var onSaveAs: (() -> Void)?
     var onRemoveClipboardImage: (() -> Void)?
@@ -113,6 +114,7 @@ final class OverlayService {
         panel?.contentView = nil
         panel = nil
         currentItem = nil
+        onCopyOptimized = nil
         onUndo = nil
         onSaveAs = nil
         onRemoveClipboardImage = nil

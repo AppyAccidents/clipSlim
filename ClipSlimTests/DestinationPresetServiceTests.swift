@@ -227,8 +227,8 @@ final class DestinationPresetServiceTests: XCTestCase {
         let coordinator = ProcessingCoordinator()
         coordinator.destinationPresetService = service
         coordinator.clipboardWatcher = ClipboardWatcher(pasteboard: pasteboard)
-        coordinator.commitDestinationWrite(original: original, written: baseline)
         startSession()
+        coordinator.commitDestinationWrite(original: original, written: baseline)
         return coordinator
     }
 
@@ -311,6 +311,100 @@ final class DestinationPresetServiceTests: XCTestCase {
         XCTAssertEqual(clipboard(), baseline.data)
         XCTAssertTrue(coordinator.undoLastOptimization())
         XCTAssertEqual(clipboard(), original.data)
+    }
+
+    func testFolderResultCannotAuthorizeUndoOverNewText() {
+        let coordinator = coordinatorWithTrackedImage()
+        XCTAssertTrue(coordinator.copyLastOptimized())
+        copy(Payload(data: Data("newer".utf8), type: .string))
+        XCTAssertTrue(coordinator.commitDocumentResult(
+            original: Data("folder".utf8), optimized: Data("x".utf8), type: .pdf, clipboardChangeCount: nil
+        ))
+        XCTAssertFalse(coordinator.undoLastOptimization())
+        XCTAssertEqual(clipboard(), Data("newer".utf8))
+    }
+
+    func testFolderProcessingCannotChangeWhatUndoRestores() {
+        let coordinator = coordinatorWithTrackedImage()
+        XCTAssertTrue(coordinator.copyLastOptimized())
+        XCTAssertTrue(coordinator.commitDocumentResult(
+            original: Data("folder".utf8), optimized: Data("x".utf8), type: .pdf, clipboardChangeCount: nil
+        ))
+        XCTAssertTrue(coordinator.undoLastOptimization())
+        XCTAssertEqual(clipboard(), original.data)
+        XCTAssertTrue(coordinator.copyLastOptimized())
+        XCTAssertEqual(pasteboard.data(forType: .pdf), Data("x".utf8))
+        XCTAssertTrue(coordinator.undoLastOptimization())
+        XCTAssertEqual(pasteboard.data(forType: .pdf), Data("folder".utf8))
+    }
+
+    func testNoSessionUndoCannotOverwriteNewerCopy() {
+        enabled = false
+        let coordinator = coordinatorWithTrackedImage()
+        XCTAssertFalse(service.hasSession)
+        copy(Payload(data: Data("newer".utf8), type: .string))
+        XCTAssertFalse(coordinator.undoLastOptimization())
+        XCTAssertEqual(clipboard(), Data("newer".utf8))
+    }
+
+    func testNilTransformAfterExternalCopyEndsSession() async {
+        startSession()
+        service.transform = { [unowned self] _, _ in
+            copy(Payload(data: Data("newer".utf8), type: .string))
+            return nil
+        }
+        await service.destinationDidChange(to: slack)
+        XCTAssertFalse(service.hasSession)
+        XCTAssertEqual(clipboard(), Data("newer".utf8))
+    }
+
+    func testLateRasterResultDoesNotChangeHistoryOrEnableUndo() {
+        let coordinator = coordinatorWithTrackedImage()
+        let count = pasteboard.changeCount
+        copy(Payload(data: Data("newer".utf8), type: .string))
+        XCTAssertFalse(coordinator.commitImageResult(
+            original: Data("other".utf8), optimized: Data("x".utf8),
+            format: .png, clipboardChangeCount: count
+        ))
+        XCTAssertEqual(coordinator.lastOptimizedData, baseline.data)
+        XCTAssertFalse(coordinator.undoLastOptimization())
+        XCTAssertEqual(clipboard(), Data("newer".utf8))
+    }
+
+    func testSkippedCopyDoesNotChangeOriginalPairedWithCopyOptimized() {
+        let coordinator = coordinatorWithTrackedImage()
+        let another = Payload(data: Data("different".utf8), type: .tiff)
+        copy(another)
+        service.begin(original: another, baseline: another, sourceBundleID: "finder")
+        XCTAssertTrue(coordinator.undoLastOptimization())
+        XCTAssertEqual(clipboard(), another.data)
+        XCTAssertTrue(coordinator.copyLastOptimized())
+        XCTAssertEqual(clipboard(), baseline.data)
+        XCTAssertTrue(coordinator.undoLastOptimization())
+        XCTAssertEqual(clipboard(), original.data)
+    }
+
+    func testNewActivationSupersedesQueuedInitialSwitch() async {
+        startSession()
+        service.scheduleInitialSwitch { [slack] in slack }
+        await service.destinationDidChange(to: figma)
+        await Task.yield()
+        XCTAssertEqual(clipboard(), expected(.highQuality))
+        XCTAssertEqual(writes.count, 1)
+    }
+
+    func testImageResultWithoutDestinationRulesHasBoundUndo() {
+        enabled = false
+        let coordinator = coordinatorWithTrackedImage()
+        XCTAssertTrue(coordinator.commitImageResult(
+            original: original.data, optimized: baseline.data, format: .png,
+            clipboardChangeCount: pasteboard.changeCount
+        ))
+        XCTAssertTrue(coordinator.undoLastOptimization())
+        XCTAssertEqual(clipboard(), original.data)
+        copy(Payload(data: Data("newer".utf8), type: .string))
+        XCTAssertFalse(coordinator.undoLastOptimization())
+        XCTAssertEqual(clipboard(), Data("newer".utf8))
     }
 
     func testPayloadKeepsRealImageType() {

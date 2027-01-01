@@ -9,15 +9,12 @@ final class ProcessingCoordinator {
     private(set) var isProcessing = false
     private(set) var lastError: String?
 
-    private(set) var lastOriginalData: Data? {
-        didSet {
-            documentType = nil
-            destinationPresetService?.resetUndoInvalidation()
-        }
-    }
-    // PDF, GIF and SVG keep the same pasteboard type before and after compression.
-    private var documentType: NSPasteboard.PasteboardType?
-    private(set) var lastOptimizedData: Data?
+    typealias Payload = DestinationPresetService.Payload
+    // Folder and drop results are available for explicit copying, but never own Undo.
+    private var lastResult: (original: Payload, optimized: Payload)?
+    private var undoTarget: (original: Payload, changeCount: Int)?
+    var lastOriginalData: Data? { lastResult?.original.data }
+    var lastOptimizedData: Data? { lastResult?.optimized.data }
     private(set) var lastOptimizedFormat: ImageFormat = .jpeg
     private(set) var lastOriginalFormat: ImageFormat = .png
     private(set) var lastSourceAppBundleID: String = ""
@@ -95,7 +92,7 @@ final class ProcessingCoordinator {
         defer { isProcessing = false }
 
         // Taken before any await, so a copy made while we optimize is not overwritten.
-        let startChangeCount = NSPasteboard.general.changeCount
+        let startChangeCount = source == .clipboard ? clipboardWatcher.changeCount : nil
         let isForcedTransformation = outputFormatOverride != nil || targetDimensions != nil
         if source == .clipboard { destinationPresetService?.end() }
 
@@ -200,8 +197,8 @@ final class ProcessingCoordinator {
             // Lossless skip guard: if optimized is larger or equal, use original
             if settings.selectedPreset == .lossless && result.optimizedSize >= result.originalSize {
                 log.app("Lossless mode: optimized (\(result.optimizedSize)) >= original (\(result.originalSize)), skipping")
-                if source == .clipboard && !isForcedTransformation {
-                    await trackForDestination(original: data, written: nil, sourceBundleID: sourceBundleID, changeCount: startChangeCount)
+                if let startChangeCount, !isForcedTransformation {
+                    trackForDestination(original: data, written: nil, sourceBundleID: sourceBundleID, changeCount: startChangeCount)
                 }
                 return
             }
@@ -248,15 +245,10 @@ final class ProcessingCoordinator {
                 }
             }
 
-            lastOriginalData = data
-            lastOptimizedData = bestData
-            lastOptimizedFormat = bestResult.format
-            lastOriginalFormat = detectFormat(from: data)
-
             guard isForcedTransformation || isMeaningfulSavings(bestResult) else {
                 log.app("Skipping: optimized output is not smaller (\(bestResult.formattedOriginalSize) -> \(bestResult.formattedOptimizedSize), \(String(format: "%.2f", bestResult.savingsPercentage))%)")
-                if source == .clipboard {
-                    await trackForDestination(original: data, written: nil, sourceBundleID: sourceBundleID, changeCount: startChangeCount)
+                if let startChangeCount {
+                    trackForDestination(original: data, written: nil, sourceBundleID: sourceBundleID, changeCount: startChangeCount)
                 }
                 return
             }
@@ -306,12 +298,9 @@ final class ProcessingCoordinator {
                 }
             }
 
+            guard commitImageResult(original: data, optimized: bestData, format: bestResult.format,
+                                    clipboardChangeCount: startChangeCount) else { return }
             if source == .clipboard {
-                guard NSPasteboard.general.changeCount == startChangeCount else {
-                    log.app("Clipboard changed during optimization, discarding result")
-                    return
-                }
-                clipboardWatcher.writeToPasteboard(data: bestData, format: bestResult.format)
                 if !isFocusMode {
                     var item = OverlayItem(
                         originalData: data,
@@ -340,8 +329,8 @@ final class ProcessingCoordinator {
                 )
 
                 // A one-off format or size choice stays as the user made it.
-                if !isForcedTransformation {
-                    await trackForDestination(original: data, written: bestData, sourceBundleID: sourceBundleID, changeCount: NSPasteboard.general.changeCount)
+                if !isForcedTransformation, let count = undoTarget?.changeCount {
+                    trackForDestination(original: data, written: bestData, sourceBundleID: sourceBundleID, changeCount: count)
                 }
             }
 
@@ -469,10 +458,8 @@ final class ProcessingCoordinator {
                 return
             }
 
-            lastOriginalData = data
-            lastOptimizedData = optimizedData
-            lastOptimizedFormat = result.format
-            lastOriginalFormat = detectFormat(from: data)
+            _ = commitImageResult(original: data, optimized: optimizedData, format: result.format,
+                                  clipboardChangeCount: nil)
 
             let outputURL: URL
             let renameTemplate = settings.renameTemplate
@@ -600,6 +587,7 @@ final class ProcessingCoordinator {
         lastError = nil
         defer { isProcessing = false }
 
+        destinationPresetService?.end()
         let startChangeCount = clipboardWatcher.changeCount
         do {
             let config = PDFOptimizer.PDFOptimizationConfig(from: settings)
@@ -824,6 +812,7 @@ final class ProcessingCoordinator {
         defer { isProcessing = false }
 
         do {
+            if source == .clipboard { destinationPresetService?.end() }
             // Write video data to temp file (video must be processed from URL)
             let tempDir = FileManager.default.temporaryDirectory
             let tempURL = tempDir.appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
@@ -880,6 +869,7 @@ final class ProcessingCoordinator {
         isProcessing = true
         defer { isProcessing = false }
 
+        if source == .clipboard { destinationPresetService?.end() }
         let startChangeCount = source == .clipboard ? clipboardWatcher.changeCount : nil
         do {
             let config = GIFOptimizationConfig(from: settings)
@@ -939,6 +929,7 @@ final class ProcessingCoordinator {
         isProcessing = true
         defer { isProcessing = false }
 
+        if source == .clipboard { destinationPresetService?.end() }
         let startChangeCount = source == .clipboard ? clipboardWatcher.changeCount : nil
         do {
             let (optimizedData, svgResult) = try await OptimizationDispatch.run {
@@ -986,74 +977,101 @@ final class ProcessingCoordinator {
 
     // MARK: - Destination Presets
 
-    /// A nil count denotes a non-clipboard result. A late encode must never replace a new copy.
     func commitDocumentResult(
         original: Data, optimized: Data, type: NSPasteboard.PasteboardType, clipboardChangeCount: Int?
     ) -> Bool {
-        if let clipboardChangeCount, clipboardWatcher.changeCount != clipboardChangeCount { return false }
-        lastOriginalData = original
-        lastOptimizedData = optimized
-        documentType = type
-        if clipboardChangeCount != nil {
-            writeClipboard(.init(data: optimized, type: type))
-        }
+        commitResult(original: Payload(data: original, type: type),
+                     optimized: Payload(data: optimized, type: type), clipboardChangeCount: clipboardChangeCount)
+    }
+
+    func commitImageResult(
+        original: Data, optimized: Data, format: ImageFormat, clipboardChangeCount: Int?
+    ) -> Bool {
+        let originalPayload = DestinationPresetService.payload(for: original)
+            ?? Payload(data: original, type: .png)
+        let optimizedPayload = DestinationPresetService.payload(for: optimized)
+            ?? Payload(data: optimized, type: .init(format.utType))
+        guard commitResult(original: originalPayload, optimized: optimizedPayload,
+                           clipboardChangeCount: clipboardChangeCount) else { return false }
+        lastOriginalFormat = detectFormat(from: original)
+        lastOptimizedFormat = format
         return true
     }
 
-    func copyLastOptimized() -> Bool {
-        guard let data = lastOptimizedData else { return false }
-        writeClipboard(payload(for: data, fallback: lastOptimizedFormat))
+    /// Only commit a clipboard result if its input is still current. Disk results have no count.
+    private func commitResult(original: Payload, optimized: Payload, clipboardChangeCount: Int?) -> Bool {
+        if let clipboardChangeCount {
+            guard clipboardWatcher.changeCount == clipboardChangeCount,
+                  writeClipboard(optimized, original: original) else { return false }
+        }
+        lastResult = (original, optimized)
         return true
+    }
+
+    /// An overlay can still be visible after another job has updated the last result.
+    func copyOverlayResult(_ item: OverlayItem, optimized: Data) {
+        let count = clipboardWatcher.changeCount
+        switch item.mediaType {
+        case .image:
+            _ = commitImageResult(original: item.originalData, optimized: optimized,
+                                  format: item.result.format, clipboardChangeCount: count)
+        case .pdf, .gif, .svg:
+            let type: NSPasteboard.PasteboardType = item.mediaType == .pdf ? .pdf
+                : .init(item.mediaType == .gif ? "com.compuserve.gif" : "public.svg-image")
+            _ = commitDocumentResult(original: item.originalData, optimized: optimized,
+                                     type: type, clipboardChangeCount: count)
+        case .video:
+            break
+        }
+    }
+
+    func copyLastOptimized() -> Bool {
+        guard let lastResult else { return false }
+        return writeClipboard(lastResult.optimized, original: lastResult.original)
     }
 
     func undoLastOptimization() -> Bool {
         guard let original = originalForUndo() else { return false }
-        writeClipboard(original)
+        return writeClipboard(original, original: original)
+    }
+
+    private func writeClipboard(_ payload: Payload, original: Payload) -> Bool {
+        destinationPresetService?.end()
+        guard let count = clipboardWatcher.writeToPasteboard(data: payload.data, type: payload.type) else { return false }
+        undoTarget = (original, count)
         return true
     }
 
-    private func writeClipboard(_ payload: DestinationPresetService.Payload) {
-        let count = clipboardWatcher.writeToPasteboard(data: payload.data, type: payload.type)
-        destinationPresetService?.recordClipboardWrite(changeCount: count)
-    }
-
-    private func payload(for data: Data, fallback: ImageFormat) -> DestinationPresetService.Payload {
-        if let documentType { return .init(data: data, type: documentType) }
-        return DestinationPresetService.payload(for: data)
-            ?? .init(data: data, type: NSPasteboard.PasteboardType(fallback.utType))
-    }
-
-    /// Keeps "copy optimized", undo and save-as pointing at what was actually put on the clipboard.
-    func commitDestinationWrite(original: DestinationPresetService.Payload, written: DestinationPresetService.Payload) {
-        lastOriginalData = original.data
-        lastOptimizedData = written.data
+    /// Called after a successful destination write. Keep the session alive for further app switches.
+    func commitDestinationWrite(original: Payload, written: Payload) {
+        lastResult = (original, written)
+        lastOriginalFormat = detectFormat(from: original.data)
         lastOptimizedFormat = ImageFormat.allCases.first { $0.utType == written.type.rawValue } ?? detectFormat(from: written.data)
-    }
-
-    func originalForUndo() -> DestinationPresetService.Payload? {
-        if let service = destinationPresetService, service.hasSession {
-            // A newer copy invalidates this undo. Never fall through to an older image.
-            guard let original = service.takeOriginalForUndo() else { return nil }
-            // The lossless pass may have skipped the write that normally updates history.
-            lastOriginalData = original.data
-            lastOriginalFormat = ImageFormat.allCases.first { $0.utType == original.type.rawValue }
-                ?? detectFormat(from: original.data)
-            return original
+        if let count = destinationPresetService?.clipboardChangeCount ?? clipboardWatcher?.changeCount {
+            undoTarget = (original, count)
         }
-        guard destinationPresetService?.undoInvalidated != true,
-              let data = lastOriginalData else { return nil }
-        return payload(for: data, fallback: lastOriginalFormat)
     }
 
-    private func trackForDestination(original: Data, written: Data?, sourceBundleID: String, changeCount: Int) async {
-        guard let service = destinationPresetService,
-              NSPasteboard.general.changeCount == changeCount,
-              let originalPayload = DestinationPresetService.payload(for: original),
-              let baseline = written.map(DestinationPresetService.payload(for:)) ?? originalPayload else { return }
+    func originalForUndo() -> Payload? {
+        if let service = destinationPresetService, service.hasSession {
+            guard let original = service.takeOriginalForUndo() else { return nil }
+            undoTarget = (original, service.clipboardChangeCount)
+        }
+        guard let undoTarget,
+              undoTarget.changeCount == (destinationPresetService?.clipboardChangeCount ?? clipboardWatcher?.changeCount)
+        else { return nil }
+        return undoTarget.original
+    }
+
+    private func trackForDestination(original: Data, written: Data?, sourceBundleID: String, changeCount: Int) {
+        guard let originalPayload = DestinationPresetService.payload(for: original),
+              let baseline = written.map(DestinationPresetService.payload(for:)) ?? originalPayload,
+              clipboardWatcher.changeCount == changeCount else { return }
+        // A skipped copy still owns its original, even when destination rules are off.
+        undoTarget = (originalPayload, changeCount)
+        guard let service = destinationPresetService else { return }
         service.begin(original: originalPayload, baseline: baseline, sourceBundleID: sourceBundleID)
-        // Not awaited: the rest of this pass (stats, saving) must not wait on a second encode.
-        let frontmost = currentFrontmostBundleID()
-        Task { await service.applyIfAlreadySwitched(to: frontmost) }
+        service.scheduleInitialSwitch(frontmost: currentFrontmostBundleID)
     }
 
     func destinationPayload(

@@ -236,6 +236,7 @@ final class AppViewModel {
     }
 
     func restoreOriginalFromHistory(_ entry: ClipboardHistoryEntry) {
+        destinationPresetService.end()
         processingCoordinator.clipboardHistoryService?.restoreOriginal(entry: entry)
         if let path = entry.originalFileURL, let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
             clipboardWatcher.updateHashTracking(data: data)
@@ -243,6 +244,7 @@ final class AppViewModel {
     }
 
     func restoreOptimizedFromHistory(_ entry: ClipboardHistoryEntry) {
+        destinationPresetService.end()
         processingCoordinator.clipboardHistoryService?.restoreOptimized(entry: entry)
         if let path = entry.optimizedFileURL, let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
             clipboardWatcher.updateHashTracking(data: data)
@@ -445,7 +447,7 @@ final class AppViewModel {
     }
 
     func removeImageFromClipboard() {
-        _ = clipboardWatcher.removeImageContentSafely()
+        if clipboardWatcher.removeImageContentSafely() { destinationPresetService.end() }
         overlayService.dismiss()
     }
 
@@ -456,7 +458,9 @@ final class AppViewModel {
 
     func applyOneOffFormatOverride(_ format: ImageFormat) {
         guard let data = processingCoordinator.lastOriginalData else { return }
+        let changeCount = clipboardWatcher.changeCount
         Task {
+            guard clipboardWatcher.changeCount == changeCount else { return }
             await processingCoordinator.processImageData(
                 data,
                 source: .clipboard,
@@ -472,7 +476,9 @@ final class AppViewModel {
         guard let data = processingCoordinator.lastOriginalData else { return }
         let clampedWidth = min(max(width, 16), 8192)
         let clampedHeight = min(max(height, 16), 8192)
+        let changeCount = clipboardWatcher.changeCount
         Task {
+            guard clipboardWatcher.changeCount == changeCount else { return }
             await processingCoordinator.processImageData(
                 data,
                 source: .clipboard,
@@ -487,7 +493,9 @@ final class AppViewModel {
     func applyOneOffCrop(shape: CropShape, size: Int) {
         guard let data = processingCoordinator.lastOriginalData else { return }
         let clampedSize = min(max(size, 1), 8192)
+        let changeCount = clipboardWatcher.changeCount
         Task {
+            guard clipboardWatcher.changeCount == changeCount else { return }
             do {
                 let croppedData: Data
                 let cropSuffix: String
@@ -499,7 +507,9 @@ final class AppViewModel {
                     croppedData = try ImageOptimizer.shared.cropToCircle(data: data, radius: clampedSize / 2)
                     cropSuffix = "circle"
                 }
-                clipboardWatcher.writeToPasteboard(data: croppedData, format: .png)
+                guard processingCoordinator.commitImageResult(
+                    original: data, optimized: croppedData, format: .png, clipboardChangeCount: changeCount
+                ) else { return }
                 Task {
                     await SaveCoordinator.shared.saveToDisk(
                         originalData: data,
@@ -590,7 +600,9 @@ final class AppViewModel {
             Logger.shared.app("Quick Resize: no image on clipboard")
             return
         }
+        let changeCount = clipboardWatcher.changeCount
         Task {
+            guard clipboardWatcher.changeCount == changeCount else { return }
             await processingCoordinator.processImageData(
                 imageData,
                 source: .clipboard,
@@ -607,7 +619,9 @@ final class AppViewModel {
             Logger.shared.app("Quick Crop: no image on clipboard")
             return
         }
+        let changeCount = clipboardWatcher.changeCount
         Task {
+            guard clipboardWatcher.changeCount == changeCount else { return }
             do {
                 let croppedData: Data
                 switch shape {
@@ -616,7 +630,9 @@ final class AppViewModel {
                 case .circle:
                     croppedData = try ImageOptimizer.shared.cropToCircle(data: imageData, radius: size / 2)
                 }
-                clipboardWatcher.writeToPasteboard(data: croppedData, format: .png)
+                guard processingCoordinator.commitImageResult(
+                    original: imageData, optimized: croppedData, format: .png, clipboardChangeCount: changeCount
+                ) else { return }
                 Logger.shared.app("Quick Crop applied: \(shape.rawValue) \(size)px")
             } catch {
                 Logger.shared.error("Quick Crop failed: \(error.localizedDescription)")
@@ -632,7 +648,9 @@ final class AppViewModel {
         clipboardWatcher.onImageDetected = { [weak self] data in
             guard let self else { return }
             let sourceBundleID = self.currentFrontmostBundleID()
+            let changeCount = self.clipboardWatcher.changeCount
             Task { @MainActor in
+                guard self.clipboardWatcher.changeCount == changeCount else { return }
                 await self.processingCoordinator.processImageData(
                     data,
                     source: .clipboard,
@@ -645,19 +663,25 @@ final class AppViewModel {
         }
         clipboardWatcher.onVideoDetected = { [weak self] data in
             guard let self else { return }
+            let changeCount = self.clipboardWatcher.changeCount
             Task { @MainActor in
+                guard self.clipboardWatcher.changeCount == changeCount else { return }
                 await self.processingCoordinator.processVideoData(data, source: .clipboard, fileName: nil)
             }
         }
         clipboardWatcher.onGIFDetected = { [weak self] data in
             guard let self else { return }
+            let changeCount = self.clipboardWatcher.changeCount
             Task { @MainActor in
+                guard self.clipboardWatcher.changeCount == changeCount else { return }
                 await self.processingCoordinator.processGIFData(data, source: .clipboard, fileName: nil)
             }
         }
         clipboardWatcher.onSVGDetected = { [weak self] data in
             guard let self else { return }
+            let changeCount = self.clipboardWatcher.changeCount
             Task { @MainActor in
+                guard self.clipboardWatcher.changeCount == changeCount else { return }
                 await self.processingCoordinator.processSVGData(data, source: .clipboard, fileName: nil)
             }
         }
@@ -682,6 +706,10 @@ final class AppViewModel {
     private func setupOverlayActions() {
         guard !hasSetupOverlayActions else { return }
         hasSetupOverlayActions = true
+        overlayService.onCopyOptimized = { [weak self] in
+            guard let self, let item = self.overlayService.currentItem else { return }
+            self.processingCoordinator.copyOverlayResult(item, optimized: item.optimizedData)
+        }
         overlayService.onUndo = { [weak self] in self?.undoLastOptimization() }
         overlayService.onSaveAs = { [weak self] in self?.saveLastPairAs() }
         overlayService.onRemoveClipboardImage = { [weak self] in self?.removeImageFromClipboard() }
@@ -700,7 +728,7 @@ final class AppViewModel {
         overlayService.onReuseDuplicate = { [weak self] in
             // F6: Reuse previously optimized data from the overlay item
             if let item = self?.overlayService.currentItem, let dupData = item.duplicateOptimizedData {
-                self?.clipboardWatcher.writeToPasteboard(data: dupData, format: item.result.format)
+                self?.processingCoordinator.copyOverlayResult(item, optimized: dupData)
             }
             self?.overlayService.dismiss()
         }
@@ -763,6 +791,7 @@ final class AppViewModel {
                 self?.quickActionWindow?.close()
                 if let data = try? Data(contentsOf: url) {
                     let format = ImageFormat(rawValue: url.pathExtension.uppercased()) ?? .png
+                    self?.destinationPresetService.end()
                     self?.clipboardWatcher.writeToPasteboard(data: data, format: format)
                 }
             },
