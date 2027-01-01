@@ -223,6 +223,96 @@ final class DestinationPresetServiceTests: XCTestCase {
         XCTAssertEqual(coordinator.originalForUndo()?.data, original.data)
     }
 
+    private func coordinatorWithTrackedImage() -> ProcessingCoordinator {
+        let coordinator = ProcessingCoordinator()
+        coordinator.destinationPresetService = service
+        coordinator.clipboardWatcher = ClipboardWatcher(pasteboard: pasteboard)
+        coordinator.commitDestinationWrite(original: original, written: baseline)
+        startSession()
+        return coordinator
+    }
+
+    func testCopyOptimizedThenUndoSurvivesAppSwitchButNotAnotherCopy() async {
+        let coordinator = coordinatorWithTrackedImage()
+        XCTAssertTrue(coordinator.copyLastOptimized())
+        XCTAssertFalse(service.hasSession)
+        await service.destinationDidChange(to: slack)
+        XCTAssertTrue(coordinator.undoLastOptimization())
+        XCTAssertEqual(clipboard(), original.data)
+        XCTAssertTrue(coordinator.undoLastOptimization())
+        copy(Payload(data: Data("newer".utf8), type: .string))
+        XCTAssertFalse(coordinator.undoLastOptimization())
+        XCTAssertEqual(clipboard(), Data("newer".utf8))
+        XCTAssertTrue(coordinator.copyLastOptimized())
+        XCTAssertTrue(coordinator.undoLastOptimization())
+        XCTAssertEqual(clipboard(), original.data)
+    }
+
+    func testDocumentResultsSupersedeTrackedImageAndKeepTheirType() async {
+        for type in ["com.adobe.pdf", "com.compuserve.gif", "public.svg-image"] {
+            let coordinator = coordinatorWithTrackedImage()
+            let document = Payload(data: Data("original document".utf8), type: .init(type))
+            copy(document)
+            let compressed = Data("smaller".utf8)
+            XCTAssertTrue(coordinator.commitDocumentResult(
+                original: document.data, optimized: compressed, type: document.type,
+                clipboardChangeCount: pasteboard.changeCount
+            ))
+            XCTAssertFalse(service.hasSession)
+            await service.destinationDidChange(to: slack)
+            XCTAssertEqual(pasteboard.data(forType: document.type), compressed)
+            XCTAssertTrue(coordinator.undoLastOptimization())
+            XCTAssertEqual(pasteboard.data(forType: document.type), document.data)
+            XCTAssertTrue(coordinator.copyLastOptimized())
+            XCTAssertEqual(pasteboard.data(forType: document.type), compressed)
+            XCTAssertTrue(coordinator.undoLastOptimization())
+            XCTAssertEqual(pasteboard.data(forType: document.type), document.data)
+        }
+    }
+
+    func testSVGOptimizationAfterTrackedImageRestoresRealSVG() async throws {
+        let coordinator = coordinatorWithTrackedImage()
+        let suite = "ClipSlimTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        coordinator.settings = AppSettings(defaults: defaults)
+        coordinator.settings.notificationsEnabled = false
+        let svg = Payload(
+            data: Data("<svg><!-- remove this comment --><rect width='1' height='1'/></svg>".utf8),
+            type: .init("public.svg-image")
+        )
+        copy(svg)
+        await coordinator.processSVGData(svg.data, source: .clipboard, fileName: nil)
+        let optimized = try XCTUnwrap(pasteboard.data(forType: svg.type))
+        XCTAssertLessThan(optimized.count, svg.data.count)
+        await service.destinationDidChange(to: slack)
+        XCTAssertTrue(coordinator.undoLastOptimization())
+        XCTAssertEqual(pasteboard.data(forType: svg.type), svg.data)
+    }
+
+    func testLateDocumentResultPreservesNewCopyAndExistingHistory() {
+        let coordinator = coordinatorWithTrackedImage()
+        let count = pasteboard.changeCount
+        copy(Payload(data: Data("newer".utf8), type: .string))
+        XCTAssertFalse(coordinator.commitDocumentResult(
+            original: Data("doc".utf8), optimized: Data("x".utf8), type: .pdf, clipboardChangeCount: count
+        ))
+        XCTAssertEqual(coordinator.lastOriginalData, original.data)
+        XCTAssertFalse(coordinator.undoLastOptimization())
+        XCTAssertEqual(clipboard(), Data("newer".utf8))
+    }
+
+    func testFolderDocumentResultLeavesActiveClipboardSessionAlone() {
+        let coordinator = coordinatorWithTrackedImage()
+        XCTAssertTrue(coordinator.commitDocumentResult(
+            original: Data("doc".utf8), optimized: Data("x".utf8), type: .pdf, clipboardChangeCount: nil
+        ))
+        XCTAssertTrue(service.hasSession)
+        XCTAssertEqual(clipboard(), baseline.data)
+        XCTAssertTrue(coordinator.undoLastOptimization())
+        XCTAssertEqual(clipboard(), original.data)
+    }
+
     func testPayloadKeepsRealImageType() {
         let bitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,

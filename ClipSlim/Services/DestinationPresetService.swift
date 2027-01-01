@@ -30,10 +30,20 @@ final class DestinationPresetService {
     var hasSession: Bool { session != nil }
 
     // Losing the clipboard invalidates Undo even after switching apps ends the session.
-    private(set) var undoInvalidated = false
+    private var undoChangeCount: Int?
+    var undoInvalidated: Bool {
+        guard let undoChangeCount else { return false }
+        return pasteboard.changeCount != undoChangeCount
+    }
 
     func resetUndoInvalidation() {
-        undoInvalidated = false
+        undoChangeCount = nil
+    }
+
+    /// A deliberate copy replaces the tracked image and becomes the new undo boundary.
+    func recordClipboardWrite(changeCount: Int) {
+        end()
+        undoChangeCount = changeCount
     }
 
     var isEnabled: () -> Bool = { false }
@@ -75,7 +85,7 @@ final class DestinationPresetService {
 
     func end() {
         if let session, pasteboard.changeCount != session.changeCount {
-            undoInvalidated = true
+            undoChangeCount = session.changeCount
         }
         generation += 1
         session = nil

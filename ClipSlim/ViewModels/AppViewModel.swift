@@ -258,15 +258,9 @@ final class AppViewModel {
     }
 
     func copyLastOptimized() {
-        guard let data = processingCoordinator.lastOptimizedData else {
+        guard processingCoordinator.copyLastOptimized() else {
             log.app("No optimized image available")
             return
-        }
-        if let optimized = DestinationPresetService.payload(for: data) {
-            // May be the untouched original (e.g. TIFF) when a destination preset saved nothing.
-            clipboardWatcher.writeToPasteboard(data: data, type: optimized.type)
-        } else {
-            clipboardWatcher.writeToPasteboard(data: data, format: processingCoordinator.lastOptimizedFormat)
         }
         log.app("Copied last optimized image to clipboard (Option+1)")
     }
@@ -276,11 +270,10 @@ final class AppViewModel {
     }
 
     func undoLastOptimization() {
-        guard let original = processingCoordinator.originalForUndo() else {
+        guard processingCoordinator.undoLastOptimization() else {
             log.app("No original image available for undo")
             return
         }
-        clipboardWatcher.writeToPasteboard(data: original.data, type: original.type)
         log.app("Undo restored original image payload")
         overlayService.dismiss()
     }

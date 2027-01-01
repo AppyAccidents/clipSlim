@@ -10,8 +10,13 @@ final class ProcessingCoordinator {
     private(set) var lastError: String?
 
     private(set) var lastOriginalData: Data? {
-        didSet { destinationPresetService?.resetUndoInvalidation() }
+        didSet {
+            documentType = nil
+            destinationPresetService?.resetUndoInvalidation()
+        }
     }
+    // PDF, GIF and SVG keep the same pasteboard type before and after compression.
+    private var documentType: NSPasteboard.PasteboardType?
     private(set) var lastOptimizedData: Data?
     private(set) var lastOptimizedFormat: ImageFormat = .jpeg
     private(set) var lastOriginalFormat: ImageFormat = .png
@@ -595,6 +600,7 @@ final class ProcessingCoordinator {
         lastError = nil
         defer { isProcessing = false }
 
+        let startChangeCount = clipboardWatcher.changeCount
         do {
             let config = PDFOptimizer.PDFOptimizationConfig(from: settings)
             let (optimizedData, pdfResult) = try await OptimizationDispatch.run {
@@ -606,15 +612,12 @@ final class ProcessingCoordinator {
                 return
             }
 
-            lastOriginalData = data
-            lastOptimizedData = optimizedData
+            guard commitDocumentResult(
+                original: data, optimized: optimizedData, type: NSPasteboard.PasteboardType("com.adobe.pdf"),
+                clipboardChangeCount: startChangeCount
+            ) else { return }
             lastOptimizedFormat = .jpeg
             lastOriginalFormat = .png
-
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            pb.setData(optimizedData, forType: NSPasteboard.PasteboardType("com.adobe.pdf"))
-            clipboardWatcher.updateHashTracking(data: optimizedData)
 
             let result = OptimizationResult(
                 originalSize: pdfResult.originalSize,
@@ -877,6 +880,7 @@ final class ProcessingCoordinator {
         isProcessing = true
         defer { isProcessing = false }
 
+        let startChangeCount = source == .clipboard ? clipboardWatcher.changeCount : nil
         do {
             let config = GIFOptimizationConfig(from: settings)
             let (optimizedData, gifResult) = try await OptimizationDispatch.run {
@@ -889,8 +893,10 @@ final class ProcessingCoordinator {
                 return
             }
 
-            lastOriginalData = data
-            lastOptimizedData = optimizedData
+            guard commitDocumentResult(
+                original: data, optimized: optimizedData, type: NSPasteboard.PasteboardType("com.compuserve.gif"),
+                clipboardChangeCount: startChangeCount
+            ) else { return }
 
             let result = OptimizationResult(
                 originalSize: gifResult.originalSize,
@@ -900,14 +906,6 @@ final class ProcessingCoordinator {
                 originalDimensions: (0, 0),
                 optimizedDimensions: (0, 0)
             )
-
-            if source == .clipboard {
-                // Write optimized GIF back to clipboard
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setData(optimizedData, forType: NSPasteboard.PasteboardType("com.compuserve.gif"))
-                clipboardWatcher.updateHashTracking(data: optimizedData)
-            }
 
             let event = OptimizationEvent(
                 timestamp: Date(),
@@ -941,6 +939,7 @@ final class ProcessingCoordinator {
         isProcessing = true
         defer { isProcessing = false }
 
+        let startChangeCount = source == .clipboard ? clipboardWatcher.changeCount : nil
         do {
             let (optimizedData, svgResult) = try await OptimizationDispatch.run {
                 try await SVGOptimizer.shared.optimize(data: data)
@@ -952,8 +951,10 @@ final class ProcessingCoordinator {
                 return
             }
 
-            lastOriginalData = data
-            lastOptimizedData = optimizedData
+            guard commitDocumentResult(
+                original: data, optimized: optimizedData, type: NSPasteboard.PasteboardType("public.svg-image"),
+                clipboardChangeCount: startChangeCount
+            ) else { return }
 
             let result = OptimizationResult(
                 originalSize: svgResult.originalSize,
@@ -963,14 +964,6 @@ final class ProcessingCoordinator {
                 originalDimensions: (0, 0),
                 optimizedDimensions: (0, 0)
             )
-
-            if source == .clipboard {
-                // Write optimized SVG back to clipboard
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setData(optimizedData, forType: NSPasteboard.PasteboardType("public.svg-image"))
-                clipboardWatcher.updateHashTracking(data: optimizedData)
-            }
 
             let event = OptimizationEvent(
                 timestamp: Date(),
@@ -993,6 +986,43 @@ final class ProcessingCoordinator {
 
     // MARK: - Destination Presets
 
+    /// A nil count denotes a non-clipboard result. A late encode must never replace a new copy.
+    func commitDocumentResult(
+        original: Data, optimized: Data, type: NSPasteboard.PasteboardType, clipboardChangeCount: Int?
+    ) -> Bool {
+        if let clipboardChangeCount, clipboardWatcher.changeCount != clipboardChangeCount { return false }
+        lastOriginalData = original
+        lastOptimizedData = optimized
+        documentType = type
+        if clipboardChangeCount != nil {
+            writeClipboard(.init(data: optimized, type: type))
+        }
+        return true
+    }
+
+    func copyLastOptimized() -> Bool {
+        guard let data = lastOptimizedData else { return false }
+        writeClipboard(payload(for: data, fallback: lastOptimizedFormat))
+        return true
+    }
+
+    func undoLastOptimization() -> Bool {
+        guard let original = originalForUndo() else { return false }
+        writeClipboard(original)
+        return true
+    }
+
+    private func writeClipboard(_ payload: DestinationPresetService.Payload) {
+        let count = clipboardWatcher.writeToPasteboard(data: payload.data, type: payload.type)
+        destinationPresetService?.recordClipboardWrite(changeCount: count)
+    }
+
+    private func payload(for data: Data, fallback: ImageFormat) -> DestinationPresetService.Payload {
+        if let documentType { return .init(data: data, type: documentType) }
+        return DestinationPresetService.payload(for: data)
+            ?? .init(data: data, type: NSPasteboard.PasteboardType(fallback.utType))
+    }
+
     /// Keeps "copy optimized", undo and save-as pointing at what was actually put on the clipboard.
     func commitDestinationWrite(original: DestinationPresetService.Payload, written: DestinationPresetService.Payload) {
         lastOriginalData = original.data
@@ -1012,8 +1042,7 @@ final class ProcessingCoordinator {
         }
         guard destinationPresetService?.undoInvalidated != true,
               let data = lastOriginalData else { return nil }
-        return DestinationPresetService.payload(for: data)
-            ?? .init(data: data, type: NSPasteboard.PasteboardType(lastOriginalFormat.utType))
+        return payload(for: data, fallback: lastOriginalFormat)
     }
 
     private func trackForDestination(original: Data, written: Data?, sourceBundleID: String, changeCount: Int) async {
