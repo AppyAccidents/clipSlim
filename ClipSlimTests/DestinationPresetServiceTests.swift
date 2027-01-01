@@ -146,6 +146,36 @@ final class DestinationPresetServiceTests: XCTestCase {
         XCTAssertEqual(clipboard(), expected(.compressed))
     }
 
+    func testUndoDuringFirstTransformUsesCurrentLosslessCopyAndStopsRewrites() async throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let current = Payload(data: try XCTUnwrap(bitmap.tiffRepresentation), type: .tiff)
+        copy(current)
+        service.begin(original: current, baseline: current, sourceBundleID: "com.apple.finder")
+        service.transform = { [unowned self] _, _ in
+            let restored = service.takeOriginalForUndo()
+            XCTAssertEqual(restored, current)
+            if let restored { copy(restored) }
+            return baseline
+        }
+        await service.setOverride(.compressed, frontmostBundleID: slack)
+        XCTAssertFalse(service.hasSession)
+        XCTAssertNil(service.overridePreset)
+        await service.destinationDidChange(to: figma)
+        XCTAssertEqual(pasteboard.data(forType: .tiff), current.data)
+        XCTAssertTrue(writes.isEmpty)
+    }
+
+    func testUndoDoesNotClaimAReplacedClipboard() {
+        startSession()
+        copy(Payload(data: Data("newer".utf8), type: .string))
+        XCTAssertNil(service.takeOriginalForUndo())
+        XCTAssertFalse(service.hasSession)
+        XCTAssertEqual(clipboard(), Data("newer".utf8))
+    }
+
     func testPayloadKeepsRealImageType() {
         let bitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,

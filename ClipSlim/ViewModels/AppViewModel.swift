@@ -276,16 +276,17 @@ final class AppViewModel {
     }
 
     func undoLastOptimization() {
-        guard let data = processingCoordinator.lastOriginalData else {
+        if let original = destinationPresetService.takeOriginalForUndo() {
+            clipboardWatcher.writeToPasteboard(data: original.data, type: original.type)
+        } else if let data = processingCoordinator.lastOriginalData {
+            if let original = DestinationPresetService.payload(for: data) {
+                clipboardWatcher.writeToPasteboard(data: data, type: original.type)
+            } else {
+                clipboardWatcher.writeToPasteboard(data: data, format: processingCoordinator.lastOriginalFormat)
+            }
+        } else {
             log.app("No original image available for undo")
             return
-        }
-        destinationPresetService.end()
-        if let original = DestinationPresetService.payload(for: data) {
-            // Write the original under its own type (TIFF stays TIFF).
-            clipboardWatcher.writeToPasteboard(data: data, type: original.type)
-        } else {
-            clipboardWatcher.writeToPasteboard(data: data, format: processingCoordinator.lastOriginalFormat)
         }
         log.app("Undo restored original image payload")
         overlayService.dismiss()

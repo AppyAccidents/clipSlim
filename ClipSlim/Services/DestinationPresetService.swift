@@ -71,6 +71,14 @@ final class DestinationPresetService {
         overridePreset = nil
     }
 
+    /// A lossless copy can start a session without updating the coordinator's last result.
+    /// End the session even if another copy has already taken the clipboard.
+    func takeOriginalForUndo() -> Payload? {
+        defer { end() }
+        guard let session, pasteboard.changeCount == session.changeCount else { return nil }
+        return session.original
+    }
+
     /// For right after `begin`: the user may have switched apps while the copy was being optimized.
     func applyIfAlreadySwitched(to bundleID: String) async {
         guard let session, bundleID != session.sourceBundleID else { return }
