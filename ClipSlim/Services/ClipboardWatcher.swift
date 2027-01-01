@@ -24,6 +24,9 @@ final class ClipboardWatcher {
 
     private let log = Logger.shared
 
+    /// The app a newly detected copy is credited to: the last one activated before detection.
+    private(set) var sourceAppBundleID = ""
+
     var onImageDetected: ((Data) -> Void)?
     var onVideoDetected: ((Data) -> Void)?
     var onGIFDetected: ((Data) -> Void)?
@@ -57,6 +60,12 @@ final class ClipboardWatcher {
         isWatching = false
         currentPollInterval = PollingProfile.active.rawValue
         log.clipboard("Clipboard watcher stopped")
+    }
+
+    /// Call on app activation. Anything copied but not yet polled belongs to the app being left.
+    func appDidActivate(_ bundleID: String) {
+        if isWatching { checkClipboard() }
+        sourceAppBundleID = bundleID
     }
 
     func shutdown() {
@@ -105,15 +114,32 @@ final class ClipboardWatcher {
         return lastSeenChangeCount
     }
 
+    /// Writes a payload with everything originally copied alongside it.
+    /// A restored original is not remembered as output, so copying it again is handled normally.
+    func write(_ payload: DestinationPresetService.Payload, isOriginal: Bool) -> Int? {
+        isWritingToPasteboard = true
+        defer { isWritingToPasteboard = false }
+        guard payload.write(to: pasteboard) else { return nil }
+        lastSeenChangeCount = pasteboard.changeCount
+        lastWrittenHash = isOriginal ? "" : sha256(payload.data)
+        lastChangeDate = Date()
+        log.clipboard("Wrote \(payload.type.rawValue) to pasteboard (changeCount: \(lastSeenChangeCount))")
+        return lastSeenChangeCount
+    }
+
+    func snapshot() -> [[DestinationPresetService.Representation]] {
+        DestinationPresetService.snapshot(of: pasteboard)
+    }
+
     /// Public convenience to read current image data from the watched pasteboard.
     func readImageFromPasteboard() -> Data? {
         extractImageData(from: pasteboard)
     }
 
-    func updateHashTracking(data: Data) {
+    func updateHashTracking(data: Data, isOriginal: Bool = false) {
         let pb = pasteboard
         lastSeenChangeCount = pb.changeCount
-        lastWrittenHash = sha256(data)
+        lastWrittenHash = isOriginal ? "" : sha256(data)
         lastChangeDate = Date()
         log.clipboard("Updated hash tracking without pasteboard write (changeCount: \(lastSeenChangeCount))")
     }

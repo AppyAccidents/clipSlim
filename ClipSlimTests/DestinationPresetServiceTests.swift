@@ -561,3 +561,317 @@ final class DestinationPresetServiceTests: XCTestCase {
         XCTAssertNil(DestinationPresetService.payload(for: Data("not an image".utf8)))
     }
 }
+
+/// Real watcher, coordinator, optimizer and service on a private pasteboard,
+/// wired the way `AppViewModel` wires them.
+@MainActor
+final class ClipboardPipelineTests: XCTestCase {
+
+    private let slack = "com.tinyspeck.slackmacgap"
+    private let finder = "com.apple.finder"
+
+    private var pasteboard: NSPasteboard!
+    private var watcher: ClipboardWatcher!
+    private var service: DestinationPresetService!
+    private var coordinator: ProcessingCoordinator!
+    private var settings: AppSettings!
+    private var context: ContextAwareService!
+    private var suite = ""
+    private var frontmost = ""
+
+    override func setUp() async throws {
+        pasteboard = NSPasteboard.withUniqueName()
+        watcher = ClipboardWatcher(pasteboard: pasteboard)
+        service = DestinationPresetService(pasteboard: pasteboard)
+        coordinator = ProcessingCoordinator()
+        context = ContextAwareService()
+        suite = "ClipSlimTests." + UUID().uuidString
+        frontmost = finder
+        settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.destinationPresetsEnabled = true
+        settings.clipboardWatchEnabled = true
+        settings.notificationsEnabled = false
+        settings.saveToDisk = false
+        settings.smartFormatEnabled = false
+        settings.focusModeEnabled = true // keeps the overlay panel off screen
+        coordinator.settings = settings
+        coordinator.clipboardWatcher = watcher
+        coordinator.overlayService = OverlayService()
+        coordinator.ignoreCache = IgnoreCache()
+        coordinator.contextAwareService = context
+        coordinator.destinationPresetService = service
+        coordinator.currentFrontmostBundleID = { [unowned self] in frontmost }
+        coordinator.matchesFocusBundle = { _, _ in true }
+        service.isEnabled = { [unowned self] in
+            settings.destinationPresetsEnabled && settings.clipboardWatchEnabled && !settings.isPausedNow
+        }
+        service.presetForApp = { [unowned self] in context.suggestedPreset(for: $0)?.preset }
+        service.transform = { [unowned self] in await coordinator.destinationPayload(for: $0, preset: $1) }
+        service.didWrite = { [unowned self] original, written in
+            coordinator.commitDestinationWrite(original: original, written: written)
+            watcher.updateHashTracking(data: written.data)
+        }
+    }
+
+    override func tearDown() async throws {
+        watcher.shutdown()
+        pasteboard.releaseGlobally()
+        UserDefaults().removePersistentDomain(forName: suite)
+    }
+
+    private func png(_ width: Int, _ height: Int, seed: UInt64 = 1, alpha: Bool = false) -> Data {
+        let samples = alpha ? 4 : 3
+        let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+            samplesPerPixel: samples, hasAlpha: alpha, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: width * samples, bitsPerPixel: 8 * samples
+        )!
+        var state = seed
+        let pixels = bitmap.bitmapData!
+        for index in 0..<(width * height * samples) {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            pixels[index] = UInt8((index / (width * samples) * 200 / height + Int(state >> 60)) & 255)
+        }
+        return bitmap.representation(using: .png, properties: [:])!
+    }
+
+    private func copy(_ data: Data, type: NSPasteboard.PasteboardType = .png) {
+        pasteboard.clearContents()
+        pasteboard.setData(data, forType: type)
+    }
+
+    private func copyRich(_ data: Data) {
+        let item = NSPasteboardItem()
+        item.setData(data, forType: .png)
+        item.setString("alt text", forType: .string)
+        pasteboard.clearContents()
+        pasteboard.writeObjects([item])
+    }
+
+    private func optimize(_ data: Data) async {
+        await coordinator.queueClipboardOptimization(data, sourceBundleID: finder).value
+    }
+
+    private func width() -> Int {
+        let data = pasteboard.data(forType: .png)
+            ?? pasteboard.data(forType: .init("public.jpeg"))
+            ?? pasteboard.data(forType: .tiff)
+        return data.flatMap(NSBitmapImageRep.init(data:))?.pixelsWide ?? -1
+    }
+
+    private func useSkippingPreset() {
+        settings.selectedPreset = .lossless
+        settings.preferredOutputFormat = .png
+    }
+
+    func testUndoAfterSkippedCopyLeavesEveryRepresentation() async {
+        useSkippingPreset()
+        settings.destinationPresetsEnabled = false
+        let image = png(400, 200)
+        copyRich(image)
+        await optimize(image)
+        let count = pasteboard.changeCount
+        _ = coordinator.undoLastOptimization()
+        XCTAssertEqual(pasteboard.changeCount, count)
+        XCTAssertEqual(pasteboard.string(forType: .string), "alt text")
+    }
+
+    func testLeavingMappedAppRestoresEveryRepresentation() async {
+        useSkippingPreset()
+        let image = png(2600, 300)
+        copyRich(image)
+        await optimize(image)
+        await service.destinationDidChange(to: slack)
+        XCTAssertEqual(width(), 1280)
+        await service.destinationDidChange(to: "com.unknown")
+        XCTAssertEqual(pasteboard.data(forType: .png), image)
+        XCTAssertEqual(pasteboard.string(forType: .string), "alt text")
+    }
+
+    func testUndoAfterOptimizationRestoresEveryRepresentation() async {
+        let image = png(2600, 300)
+        copyRich(image)
+        await optimize(image)
+        XCTAssertEqual(width(), 1920)
+        XCTAssertTrue(coordinator.undoLastOptimization())
+        XCTAssertEqual(pasteboard.data(forType: .png), image)
+        XCTAssertEqual(pasteboard.string(forType: .string), "alt text")
+    }
+
+    func testOverrideWhilePausedDoesNotStick() async {
+        let image = png(2600, 300)
+        copy(image)
+        await optimize(image)
+        settings.pauseUntil = Date().addingTimeInterval(60)
+        await service.setOverride(.compressed, frontmostBundleID: slack)
+        XCTAssertNil(service.overridePreset)
+        settings.pauseUntil = nil
+        await service.destinationDidChange(to: slack)
+        XCTAssertEqual(width(), 1280)
+    }
+
+    func testFailedOverrideDoesNotStickOrBlockAppRules() async {
+        let image = png(2600, 300)
+        copy(image)
+        await optimize(image)
+        let real = service.transform
+        service.transform = { original, preset in
+            preset == .highQuality ? nil : await real(original, preset)
+        }
+        await service.destinationDidChange(to: slack)
+        await service.setOverride(.highQuality, frontmostBundleID: slack)
+        XCTAssertNil(service.overridePreset)
+        XCTAssertEqual(width(), 1280)
+        await service.destinationDidChange(to: "com.unknown")
+        XCTAssertEqual(width(), 1920)
+    }
+
+    func testFailedAppRuleFallsBackToCopyTimeResult() async {
+        let image = png(2600, 300)
+        copy(image)
+        await optimize(image)
+        await service.destinationDidChange(to: slack)
+        service.transform = { _, _ in nil }
+        await service.destinationDidChange(to: "com.figma.Desktop")
+        XCTAssertEqual(width(), 1920)
+    }
+
+    func testExternalCopyEndsSessionEvenWithOverride() async {
+        let image = png(2600, 300)
+        copy(image)
+        await optimize(image)
+        await service.setOverride(.compressed, frontmostBundleID: slack)
+        copy(Data("newer".utf8), type: .string)
+        await service.destinationDidChange(to: slack)
+        XCTAssertFalse(service.hasSession)
+    }
+
+    func testSameImageCopiedAgainAfterUndoIsOptimized() async throws {
+        let image = png(2600, 300)
+        var detected = 0
+        watcher.onImageDetected = { _ in detected += 1 }
+        watcher.start()
+        copy(image)
+        try await Task.sleep(for: .seconds(0.8))
+        await optimize(image)
+        XCTAssertTrue(coordinator.undoLastOptimization())
+        copy(image)
+        try await Task.sleep(for: .seconds(1.2))
+        XCTAssertEqual(detected, 2)
+    }
+
+    func testCopyMadeWhileBusyIsOptimizedNext() async {
+        let first = png(3000, 600)
+        let second = png(2200, 300, seed: 9)
+        copy(first)
+        let running = coordinator.queueClipboardOptimization(first, sourceBundleID: finder)
+        while !coordinator.isProcessing { await Task.yield() }
+        copy(second)
+        await optimize(second)
+        await running.value
+        XCTAssertTrue(service.hasSession)
+        XCTAssertEqual(width(), 1920)
+    }
+
+    func testForcedFormatIsWrittenInLosslessMode() async {
+        useSkippingPreset()
+        let jpeg = NSBitmapImageRep(data: png(400, 200))!.representation(using: .jpeg, properties: [.compressionFactor: 0.3])!
+        copy(jpeg, type: .init("public.jpeg"))
+        await coordinator.queueClipboardOptimization(jpeg, format: .png, sourceBundleID: finder).value
+        XCTAssertNotNil(pasteboard.data(forType: .png))
+    }
+
+    func testBrokenWatermarkDoesNotDisableDestinationPresets() async throws {
+        var watermark = WatermarkConfig.default
+        watermark.enabled = true
+        watermark.type = .image
+        watermark.imagePath = "/nonexistent/mark.png"
+        settings.watermarkConfigData = String(decoding: try JSONEncoder().encode(watermark), as: UTF8.self)
+        let image = png(2600, 300)
+        let payload = await coordinator.destinationPayload(
+            for: .init(data: image, type: .png), preset: .compressed
+        )
+        XCTAssertNotNil(payload)
+    }
+
+    func testWebPFallbackKeepsTransparency() async throws {
+        let config = ImageOptimizer.OptimizationConfig(
+            quality: 0.5, maxDimension: 4000, stripMetadata: true, allowTransparencyLoss: false,
+            preferredFormat: .webp, preserveAlphaByForcingPNG: true
+        )
+        let (data, result) = try await ImageOptimizer.shared.optimize(data: png(64, 64, alpha: true), config: config)
+        XCTAssertTrue(NSBitmapImageRep(data: data)!.hasAlpha)
+        XCTAssertNotEqual(result.format, .jpeg)
+    }
+
+    func testSwitchingAppsBeforeThePollStillCreditsTheSourceApp() async throws {
+        watcher.onImageDetected = { [unowned self] data in
+            coordinator.queueClipboardOptimization(data, sourceBundleID: watcher.sourceAppBundleID)
+        }
+        watcher.start()
+        watcher.appDidActivate(finder)
+        copy(png(2600, 300))
+        frontmost = slack
+        watcher.appDidActivate(slack)
+        await service.destinationDidChange(to: slack)
+        for _ in 0..<100 where width() != 1280 { try await Task.sleep(for: .seconds(0.05)) }
+        XCTAssertEqual(width(), 1280)
+        XCTAssertEqual(coordinator.lastSourceAppBundleID, finder)
+    }
+
+    func testStaleOverlayCannotRemoveOrOwnANewerCopy() async throws {
+        settings.focusModeEnabled = false
+        let image = png(2600, 300)
+        copy(image)
+        await optimize(image)
+        let item = try XCTUnwrap(coordinator.overlayService.currentItem)
+        XCTAssertTrue(coordinator.clipboardBelongs(to: item))
+        await service.destinationDidChange(to: slack)
+        XCTAssertTrue(coordinator.clipboardBelongs(to: item))
+
+        let newer = png(200, 100, seed: 5)
+        copy(newer)
+        XCTAssertFalse(coordinator.clipboardBelongs(to: item))
+        XCTAssertFalse(coordinator.removeClipboardImage(for: item))
+        XCTAssertEqual(pasteboard.data(forType: .png), newer)
+        coordinator.overlayService.shutdown()
+    }
+
+    func testIgnoringAnImageStopsLaterRewrites() async throws {
+        settings.focusModeEnabled = false
+        let image = png(2600, 300)
+        copy(image)
+        await optimize(image)
+        coordinator.endDestinationSession(for: try XCTUnwrap(coordinator.overlayService.currentItem))
+        await service.destinationDidChange(to: slack)
+        XCTAssertEqual(width(), 1920)
+        coordinator.overlayService.shutdown()
+    }
+
+    func testRerunThatSavesNothingKeepsUndoForTheOriginalCopy() async {
+        let image = png(2600, 300)
+        copy(image)
+        await optimize(image)
+        useSkippingPreset()
+        await optimize(image)
+        XCTAssertTrue(coordinator.undoLastOptimization())
+        XCTAssertEqual(pasteboard.data(forType: .png), image)
+    }
+
+    func testSmallestCircleCropSucceeds() throws {
+        XCTAssertNoThrow(try ImageOptimizer.shared.crop(data: png(40, 40), shape: .circle, size: 1))
+    }
+
+    func testNewerClipboardJobDismissesStaleOverlay() async {
+        settings.focusModeEnabled = false
+        let image = png(2600, 300)
+        copy(image)
+        await optimize(image)
+        XCTAssertNotNil(coordinator.overlayService.currentItem)
+        let svg = Data("<svg><!-- remove this comment --><rect width='1' height='1'/></svg>".utf8)
+        copy(svg, type: .init("public.svg-image"))
+        await coordinator.processSVGData(svg, source: .clipboard, fileName: nil)
+        XCTAssertNil(coordinator.overlayService.currentItem)
+        coordinator.overlayService.shutdown()
+    }
+}

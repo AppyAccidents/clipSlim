@@ -126,7 +126,7 @@ final class AppViewModel {
         }
         destinationPresetService.didWrite = { [weak self] original, written in
             self?.processingCoordinator.commitDestinationWrite(original: original, written: written)
-            self?.clipboardWatcher.updateHashTracking(data: written.data)
+            self?.clipboardWatcher.updateHashTracking(data: written.data, isOriginal: written.data == original.data)
         }
     }
 
@@ -427,6 +427,7 @@ final class AppViewModel {
     func ignoreCurrentImage() {
         guard let data = overlayService.currentItem?.originalData else { return }
         ignoreCache.add(ClipboardWatcher.hash(data))
+        if let item = overlayService.currentItem { processingCoordinator.endDestinationSession(for: item) }
         overlayService.dismiss()
     }
 
@@ -437,23 +438,34 @@ final class AppViewModel {
             excluded.append(bundleID)
             settings.excludedBundleIDs = excluded
         }
+        if let item = overlayService.currentItem { processingCoordinator.endDestinationSession(for: item) }
         overlayService.dismiss()
     }
 
     func removeImageFromClipboard() {
-        if clipboardWatcher.removeImageContentSafely() { destinationPresetService.end() }
+        if let item = overlayService.currentItem { _ = processingCoordinator.removeClipboardImage(for: item) }
         overlayService.dismiss()
     }
 
+    /// The overlay item, unless a newer copy has replaced its image. A stale overlay is dismissed.
+    private func actionableOverlayItem() -> OverlayItem? {
+        guard let item = overlayService.currentItem else { return nil }
+        guard processingCoordinator.clipboardBelongs(to: item) else {
+            overlayService.dismiss()
+            return nil
+        }
+        return item
+    }
+
     func applyOneOffFormatOverride(_ format: ImageFormat) {
-        guard let item = overlayService.currentItem else { return }
+        guard let item = actionableOverlayItem() else { return }
         processingCoordinator.queueClipboardOptimization(
             item.originalData, format: format, sourceBundleID: item.sourceAppBundleID
         )
     }
 
     func applyOneOffResizeOverride(width: Int, height: Int) {
-        guard let item = overlayService.currentItem else { return }
+        guard let item = actionableOverlayItem() else { return }
         let clampedWidth = min(max(width, 16), 8192)
         let clampedHeight = min(max(height, 16), 8192)
         processingCoordinator.queueClipboardOptimization(
@@ -462,7 +474,7 @@ final class AppViewModel {
     }
 
     func applyOneOffCrop(shape: CropShape, size: Int) {
-        guard let item = overlayService.currentItem else { return }
+        guard let item = actionableOverlayItem() else { return }
         let data = item.originalData
         let clampedSize = min(max(size, 1), 8192)
         let changeCount = clipboardWatcher.changeCount
@@ -470,16 +482,10 @@ final class AppViewModel {
             guard clipboardWatcher.changeCount == changeCount, overlayService.currentItem?.id == item.id else { return }
             do {
                 let start = CFAbsoluteTimeGetCurrent()
-                let croppedData: Data
-                let cropSuffix: String
-                switch shape {
-                case .square:
-                    croppedData = try ImageOptimizer.shared.cropToSquare(data: data, side: clampedSize)
-                    cropSuffix = "squared"
-                case .circle:
-                    croppedData = try ImageOptimizer.shared.cropToCircle(data: data, radius: clampedSize / 2)
-                    cropSuffix = "circle"
+                let croppedData = try await OptimizationDispatch.run {
+                    try ImageOptimizer.shared.crop(data: data, shape: shape, size: clampedSize)
                 }
+                let cropSuffix = shape == .square ? "squared" : "circle"
                 guard processingCoordinator.commitOverlayCrop(
                     croppedData, for: item, duration: CFAbsoluteTimeGetCurrent() - start, clipboardChangeCount: changeCount
                 ) else { return }
@@ -574,12 +580,8 @@ final class AppViewModel {
         Task {
             guard clipboardWatcher.changeCount == changeCount else { return }
             do {
-                let croppedData: Data
-                switch shape {
-                case .square:
-                    croppedData = try ImageOptimizer.shared.cropToSquare(data: imageData, side: size)
-                case .circle:
-                    croppedData = try ImageOptimizer.shared.cropToCircle(data: imageData, radius: size / 2)
+                let croppedData = try await OptimizationDispatch.run {
+                    try ImageOptimizer.shared.crop(data: imageData, shape: shape, size: size)
                 }
                 guard processingCoordinator.commitImageResult(
                     original: imageData, optimized: croppedData, format: .png, clipboardChangeCount: changeCount
@@ -598,7 +600,10 @@ final class AppViewModel {
         hasSetupClipboardWatcher = true
         clipboardWatcher.onImageDetected = { [weak self] data in
             guard let self else { return }
-            self.processingCoordinator.queueClipboardOptimization(data, sourceBundleID: self.currentFrontmostBundleID())
+            let source = self.clipboardWatcher.sourceAppBundleID
+            self.processingCoordinator.queueClipboardOptimization(
+                data, sourceBundleID: source.isEmpty ? self.currentFrontmostBundleID() : source
+            )
         }
         clipboardWatcher.onVideoDetected = { [weak self] data in
             guard let self else { return }
@@ -649,7 +654,10 @@ final class AppViewModel {
             guard let self, let item = self.overlayService.currentItem else { return }
             self.processingCoordinator.copyOverlayResult(item, optimized: item.optimizedData)
         }
-        overlayService.onUndo = { [weak self] in self?.undoLastOptimization() }
+        overlayService.onUndo = { [weak self] in
+            guard self?.actionableOverlayItem() != nil else { return }
+            self?.undoLastOptimization()
+        }
         overlayService.onSaveAs = { [weak self] in
             guard let item = self?.overlayService.currentItem else { return }
             SaveCoordinator.shared.saveOverlayItemAs(item)
@@ -677,7 +685,7 @@ final class AppViewModel {
     }
 
     private func acceptContextSuggestion() {
-        guard let item = overlayService.currentItem, !item.sourceAppBundleID.isEmpty else { return }
+        guard let item = actionableOverlayItem(), !item.sourceAppBundleID.isEmpty else { return }
         contextAwareService.recordAccept(for: item.sourceAppBundleID, settings: settings)
         processingCoordinator.queueClipboardOptimization(item.originalData, sourceBundleID: item.sourceAppBundleID)
         overlayService.dismiss()
@@ -768,19 +776,22 @@ final class AppViewModel {
         guard !hasSetupFrontmostTracking else { return }
         hasSetupFrontmostTracking = true
         updateFrontmostBundleID()
+        clipboardWatcher.appDidActivate(lastKnownFrontmostBundleID)
         frontmostAppObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            // Synchronous, so an unpolled copy is picked up before the new app counts as its source.
+            MainActor.assumeIsolated {
                 guard let self else { return }
                 self.updateFrontmostBundleID()
-                self.reconcileWatcherState()
                 let bundleID = self.currentFrontmostBundleID()
+                self.clipboardWatcher.appDidActivate(bundleID)
+                self.reconcileWatcherState()
                 // Opening ClipSlim itself is not choosing a paste destination.
                 if bundleID != Bundle.main.bundleIdentifier {
-                    await self.destinationPresetService.destinationDidChange(to: bundleID)
+                    Task { await self.destinationPresetService.destinationDidChange(to: bundleID) }
                 }
             }
         }

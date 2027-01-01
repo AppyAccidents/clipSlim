@@ -149,7 +149,7 @@ struct MenuBarView: View {
                 Text(preset.rawValue).tag(OptimizationPreset?.some(preset))
             }
         }
-        .disabled(!service.hasSession)
+        .disabled(!service.hasSession || !viewModel.settings.clipboardWatchEnabled || viewModel.settings.isPausedNow)
         .font(VibeCheckTheme.Typography.caption)
         .padding(.horizontal, VibeCheckTheme.Spacing.lg)
         .padding(.vertical, VibeCheckTheme.Spacing.sm)

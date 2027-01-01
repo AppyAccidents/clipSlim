@@ -168,8 +168,13 @@ final class ImageOptimizer: Sendable {
                     outputData = encoded
                 } else {
                     // Report the fallback to every consumer, including file naming and history.
-                    outputFormat = .jpeg
-                    outputData = try encodeJPEG(image: finalImage, quality: config.quality, config: config, source: source)
+                    if hasAlpha {
+                        outputFormat = .png
+                        outputData = try encodePNG(image: finalImage, config: config, source: source)
+                    } else {
+                        outputFormat = .jpeg
+                        outputData = try encodeJPEG(image: finalImage, quality: config.quality, config: config, source: source)
+                    }
                 }
             }
 
@@ -240,8 +245,9 @@ final class ImageOptimizer: Sendable {
 
     static func requiresVisibleTransparencyCheck(config: OptimizationConfig) -> Bool {
         let candidate = config.outputFormatOverride ?? config.preferredFormat
-        // WebP supports alpha natively, so no transparency check needed
-        return candidate == .jpeg
+        // PNG keeps alpha, so no transparency check needed.
+        // WebP and AVIF do too, but they need the check in case they fall back to JPEG.
+        return candidate != .png
             && !config.allowTransparencyLoss
             && config.preserveAlphaByForcingPNG
     }
@@ -494,6 +500,16 @@ final class ImageOptimizer: Sendable {
     }
 
     // MARK: - Crop
+
+    /// Crop from a size the user typed. The smallest circle is two pixels across.
+    func crop(data: Data, shape: CropShape, size: Int) throws -> Data {
+        switch shape {
+        case .square:
+            return try cropToSquare(data: data, side: max(size, 1))
+        case .circle:
+            return try cropToCircle(data: data, radius: max(size / 2, 1))
+        }
+    }
 
     func cropToSquare(data: Data, side: Int) throws -> Data {
         guard side >= 1 else { throw OptimizationError.resizeFailed }

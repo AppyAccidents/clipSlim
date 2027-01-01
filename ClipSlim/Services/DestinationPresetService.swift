@@ -10,9 +10,40 @@ import ImageIO
 @Observable
 final class DestinationPresetService {
 
+    struct Representation: Equatable {
+        let type: NSPasteboard.PasteboardType
+        let data: Data
+    }
+
     struct Payload: Equatable {
         let data: Data
         let type: NSPasteboard.PasteboardType
+        /// Everything that was copied alongside `data`, so restoring it does not drop text or app data.
+        /// Empty for a payload ClipSlim produced or a copy with a single representation.
+        var items: [[Representation]] = []
+
+        /// Replaces the clipboard with this payload.
+        @discardableResult
+        func write(to pasteboard: NSPasteboard) -> Bool {
+            pasteboard.clearContents()
+            guard !items.isEmpty else { return pasteboard.setData(data, forType: type) }
+            return pasteboard.writeObjects(items.map { representations in
+                let item = NSPasteboardItem()
+                for representation in representations {
+                    item.setData(representation.data, forType: representation.type)
+                }
+                return item
+            })
+        }
+    }
+
+    nonisolated static func snapshot(of pasteboard: NSPasteboard) -> [[Representation]] {
+        let items = (pasteboard.pasteboardItems ?? []).map { item in
+            item.types.compactMap { type in
+                item.data(forType: type).map { Representation(type: type, data: $0) }
+            }
+        }.filter { !$0.isEmpty }
+        return items.joined().count > 1 ? items : []
     }
 
     private struct Session {
@@ -39,6 +70,9 @@ final class DestinationPresetService {
     var didWrite: (_ original: Payload, _ written: Payload) -> Void = { _, _ in }
 
     private var session: Session?
+    /// The last override that reached the clipboard, restored if a newer choice fails.
+    private var appliedOverride: OptimizationPreset?
+    private var latestDestination: String?
     private var generation = 0
     private let pasteboard: NSPasteboard
 
@@ -71,6 +105,14 @@ final class DestinationPresetService {
         generation += 1
         session = nil
         overridePreset = nil
+        appliedOverride = nil
+        latestDestination = nil
+    }
+
+    /// Whether the clipboard still holds a version of this original.
+    func owns(original: Data) -> Bool {
+        guard let session else { return false }
+        return session.original.data == original && session.changeCount == pasteboard.changeCount
     }
 
     /// A lossless copy can start a session without updating the coordinator's last result.
@@ -100,49 +142,75 @@ final class DestinationPresetService {
     }
 
     func destinationDidChange(to bundleID: String) async {
+        latestDestination = bundleID
+        if let session, pasteboard.changeCount != session.changeCount {
+            end()
+            return
+        }
         guard overridePreset == nil else { return }
-        await apply(presetForApp(bundleID))
+        let request = generation + 1
+        // A rule that cannot be applied must not leave the previous app's version behind.
+        if await !apply(presetForApp(bundleID)), request == generation {
+            await apply(nil)
+        }
     }
 
     /// `nil` returns to following app rules.
     func setOverride(_ preset: OptimizationPreset?, frontmostBundleID: String) async {
-        guard session != nil else { return }
-        overridePreset = preset
-        await apply(preset ?? presetForApp(frontmostBundleID))
-    }
-
-    private func apply(_ preset: OptimizationPreset?) async {
-        // Any newer request makes older in-flight results stale, even one that writes nothing.
-        generation += 1
-        let request = generation
-
         guard isEnabled(), let active = session else { return }
         guard pasteboard.changeCount == active.changeCount else {
             end()
             return
+        }
+        // ClipSlim itself is not a paste destination.
+        let app = frontmostBundleID == Bundle.main.bundleIdentifier
+            ? latestDestination ?? active.sourceBundleID
+            : frontmostBundleID
+        overridePreset = preset
+        let request = generation + 1
+        if await apply(preset ?? presetForApp(app)) {
+            if request == generation { appliedOverride = preset }
+            return
+        }
+        guard request == generation, session != nil else { return }
+        overridePreset = appliedOverride
+        await apply(appliedOverride ?? presetForApp(latestDestination ?? app))
+    }
+
+    /// Returns false only when the preset could not be produced.
+    @discardableResult
+    private func apply(_ preset: OptimizationPreset?) async -> Bool {
+        // Any newer request makes older in-flight results stale, even one that writes nothing.
+        generation += 1
+        let request = generation
+
+        guard isEnabled(), let active = session else { return true }
+        guard pasteboard.changeCount == active.changeCount else {
+            end()
+            return true
         }
 
         var desired = active.baseline
         if let preset {
             guard let transformed = await transform(active.original, preset) else {
                 if request == generation, pasteboard.changeCount != active.changeCount { end() }
-                return
+                return false
             }
             desired = transformed
         }
 
-        guard request == generation, isEnabled(), var latest = session else { return }
+        guard request == generation, isEnabled(), var latest = session else { return true }
         guard pasteboard.changeCount == latest.changeCount else {
             end()
-            return
+            return true
         }
-        guard desired != latest.current else { return }
+        guard desired != latest.current else { return true }
 
-        pasteboard.clearContents()
-        guard pasteboard.setData(desired.data, forType: desired.type) else { end(); return }
+        guard desired.write(to: pasteboard) else { end(); return true }
         latest.current = desired
         latest.changeCount = pasteboard.changeCount
         session = latest
         didWrite(latest.original, desired)
+        return true
     }
 }
