@@ -56,6 +56,24 @@ final class ProcessingCoordinator {
         lastError = nil
     }
 
+    /// Capture the version before scheduling. The clipboard may change before the task starts.
+    @discardableResult
+    func queueClipboardOptimization(
+        _ data: Data,
+        format: ImageFormat? = nil,
+        dimensions: (width: Int, height: Int)? = nil,
+        sourceBundleID: String? = nil
+    ) -> Task<Void, Never> {
+        let count = clipboardWatcher.changeCount
+        return Task { [weak self] in
+            guard let self, clipboardWatcher.changeCount == count else { return }
+            await processImageData(
+                data, source: .clipboard, fileName: nil, outputFormatOverride: format,
+                targetDimensions: dimensions, sourceBundleID: sourceBundleID
+            )
+        }
+    }
+
     func processImageData(
         _ data: Data,
         source: OptimizationEvent.Source,
@@ -1028,6 +1046,12 @@ final class ProcessingCoordinator {
     func copyLastOptimized() -> Bool {
         guard let lastResult else { return false }
         return writeClipboard(lastResult.optimized, original: lastResult.original)
+    }
+
+    /// Option+2 explicitly copies the latest result, even if another app owns the clipboard.
+    func copyLastOriginal() -> Bool {
+        guard let original = lastResult?.original else { return false }
+        return writeClipboard(original, original: original)
     }
 
     func undoLastOptimization() -> Bool {

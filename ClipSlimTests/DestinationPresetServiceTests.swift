@@ -347,6 +347,49 @@ final class DestinationPresetServiceTests: XCTestCase {
         XCTAssertEqual(clipboard(), Data("newer".utf8))
     }
 
+    func testExplicitCopyOriginalAfterNewTextIsSeparateFromUndo() {
+        for rulesEnabled in [false, true] {
+            enabled = rulesEnabled
+            let coordinator = coordinatorWithTrackedImage()
+            copy(Payload(data: Data("newer".utf8), type: .string))
+            XCTAssertFalse(coordinator.undoLastOptimization())
+            XCTAssertEqual(clipboard(), Data("newer".utf8))
+            XCTAssertTrue(coordinator.copyLastOriginal())
+            XCTAssertEqual(pasteboard.data(forType: .tiff), original.data)
+            XCTAssertFalse(service.hasSession)
+            copy(Payload(data: Data("later".utf8), type: .string))
+            XCTAssertFalse(coordinator.undoLastOptimization())
+            XCTAssertEqual(clipboard(), Data("later".utf8))
+        }
+    }
+
+    func testExplicitCopyOriginalFromFolderResultWithoutClipboardSession() {
+        let coordinator = ProcessingCoordinator()
+        coordinator.destinationPresetService = service
+        coordinator.clipboardWatcher = ClipboardWatcher(pasteboard: pasteboard)
+        copy(Payload(data: Data("newer".utf8), type: .string))
+        XCTAssertFalse(coordinator.copyLastOriginal())
+        let pdf = Data("original PDF".utf8)
+        XCTAssertTrue(coordinator.commitDocumentResult(
+            original: pdf, optimized: Data("smaller PDF".utf8), type: .pdf, clipboardChangeCount: nil
+        ))
+        XCTAssertFalse(coordinator.undoLastOptimization())
+        XCTAssertEqual(clipboard(), Data("newer".utf8))
+        XCTAssertTrue(coordinator.copyLastOriginal())
+        XCTAssertEqual(pasteboard.data(forType: .pdf), pdf)
+    }
+
+    func testQueuedClipboardActionStopsWhenAnotherCopyArrivesBeforeItStarts() async {
+        let coordinator = coordinatorWithTrackedImage()
+        let task = coordinator.queueClipboardOptimization(original.data, sourceBundleID: "com.example.source")
+        copy(Payload(data: Data("newer".utf8), type: .string))
+        await task.value
+        XCTAssertTrue(service.hasSession)
+        XCTAssertFalse(coordinator.isProcessing)
+        XCTAssertEqual(coordinator.lastSourceAppBundleID, "")
+        XCTAssertEqual(clipboard(), Data("newer".utf8))
+    }
+
     func testNilTransformAfterExternalCopyEndsSession() async {
         startSession()
         service.transform = { [unowned self] _, _ in

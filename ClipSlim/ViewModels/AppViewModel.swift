@@ -268,7 +268,11 @@ final class AppViewModel {
     }
 
     func copyLastOriginal() {
-        undoLastOptimization()
+        guard processingCoordinator.copyLastOriginal() else {
+            log.app("No original image available")
+            return
+        }
+        overlayService.dismiss()
     }
 
     func undoLastOptimization() {
@@ -281,16 +285,7 @@ final class AppViewModel {
     }
 
     func optimizeManually(data: Data) {
-        Task {
-            await processingCoordinator.processImageData(
-                data,
-                source: .clipboard,
-                fileName: nil,
-                outputFormatOverride: nil,
-                targetDimensions: nil,
-                sourceBundleID: currentFrontmostBundleID()
-            )
-        }
+        processingCoordinator.queueClipboardOptimization(data, sourceBundleID: currentFrontmostBundleID())
     }
 
     func refreshPauseState() {
@@ -430,14 +425,13 @@ final class AppViewModel {
     }
 
     func ignoreCurrentImage() {
-        guard let data = processingCoordinator.lastOriginalData else { return }
+        guard let data = overlayService.currentItem?.originalData else { return }
         ignoreCache.add(ClipboardWatcher.hash(data))
         overlayService.dismiss()
     }
 
     func ignoreCurrentApp() {
-        let bundleID = processingCoordinator.lastSourceAppBundleID
-        guard !bundleID.isEmpty else { return }
+        guard let bundleID = overlayService.currentItem?.sourceAppBundleID, !bundleID.isEmpty else { return }
         var excluded = settings.excludedBundleIDs
         if !excluded.contains(bundleID) {
             excluded.append(bundleID)
@@ -457,41 +451,23 @@ final class AppViewModel {
     }
 
     func applyOneOffFormatOverride(_ format: ImageFormat) {
-        guard let data = processingCoordinator.lastOriginalData else { return }
-        let changeCount = clipboardWatcher.changeCount
-        Task {
-            guard clipboardWatcher.changeCount == changeCount else { return }
-            await processingCoordinator.processImageData(
-                data,
-                source: .clipboard,
-                fileName: nil,
-                outputFormatOverride: format,
-                targetDimensions: nil,
-                sourceBundleID: currentFrontmostBundleID()
-            )
-        }
+        guard let item = overlayService.currentItem else { return }
+        processingCoordinator.queueClipboardOptimization(
+            item.originalData, format: format, sourceBundleID: item.sourceAppBundleID
+        )
     }
 
     func applyOneOffResizeOverride(width: Int, height: Int) {
-        guard let data = processingCoordinator.lastOriginalData else { return }
+        guard let item = overlayService.currentItem else { return }
         let clampedWidth = min(max(width, 16), 8192)
         let clampedHeight = min(max(height, 16), 8192)
-        let changeCount = clipboardWatcher.changeCount
-        Task {
-            guard clipboardWatcher.changeCount == changeCount else { return }
-            await processingCoordinator.processImageData(
-                data,
-                source: .clipboard,
-                fileName: nil,
-                outputFormatOverride: nil,
-                targetDimensions: (clampedWidth, clampedHeight),
-                sourceBundleID: currentFrontmostBundleID()
-            )
-        }
+        processingCoordinator.queueClipboardOptimization(
+            item.originalData, dimensions: (clampedWidth, clampedHeight), sourceBundleID: item.sourceAppBundleID
+        )
     }
 
     func applyOneOffCrop(shape: CropShape, size: Int) {
-        guard let data = processingCoordinator.lastOriginalData else { return }
+        guard let data = overlayService.currentItem?.originalData else { return }
         let clampedSize = min(max(size, 1), 8192)
         let changeCount = clipboardWatcher.changeCount
         Task {
@@ -544,9 +520,7 @@ final class AppViewModel {
     // MARK: - Shortcut Actions
 
     private func setupShortcutActions() {
-        hotkeyCoordinator.onCopyOptimized = { [weak self] in self?.copyLastOptimized() }
-        hotkeyCoordinator.onCopyOriginal = { [weak self] in self?.copyLastOriginal() }
-
+        // The action dispatcher already handles both copy shortcuts.
         hotkeyCoordinator.onAction = { [weak self] action in
             guard let self else { return }
             switch action {
@@ -583,16 +557,7 @@ final class AppViewModel {
             Logger.shared.app("Paste & Optimize: no image on clipboard")
             return
         }
-        Task {
-            await processingCoordinator.processImageData(
-                imageData,
-                source: .clipboard,
-                fileName: nil,
-                outputFormatOverride: nil,
-                targetDimensions: nil,
-                sourceBundleID: nil
-            )
-        }
+        processingCoordinator.queueClipboardOptimization(imageData)
     }
 
     private func resizeClipboardImage(width: Int, height: Int) {
@@ -600,18 +565,7 @@ final class AppViewModel {
             Logger.shared.app("Quick Resize: no image on clipboard")
             return
         }
-        let changeCount = clipboardWatcher.changeCount
-        Task {
-            guard clipboardWatcher.changeCount == changeCount else { return }
-            await processingCoordinator.processImageData(
-                imageData,
-                source: .clipboard,
-                fileName: nil,
-                outputFormatOverride: nil,
-                targetDimensions: (width: width, height: height),
-                sourceBundleID: nil
-            )
-        }
+        processingCoordinator.queueClipboardOptimization(imageData, dimensions: (width, height))
     }
 
     private func cropClipboardImage(shape: CropShape, size: Int) {
@@ -647,19 +601,7 @@ final class AppViewModel {
         hasSetupClipboardWatcher = true
         clipboardWatcher.onImageDetected = { [weak self] data in
             guard let self else { return }
-            let sourceBundleID = self.currentFrontmostBundleID()
-            let changeCount = self.clipboardWatcher.changeCount
-            Task { @MainActor in
-                guard self.clipboardWatcher.changeCount == changeCount else { return }
-                await self.processingCoordinator.processImageData(
-                    data,
-                    source: .clipboard,
-                    fileName: nil,
-                    outputFormatOverride: nil,
-                    targetDimensions: nil,
-                    sourceBundleID: sourceBundleID
-                )
-            }
+            self.processingCoordinator.queueClipboardOptimization(data, sourceBundleID: self.currentFrontmostBundleID())
         }
         clipboardWatcher.onVideoDetected = { [weak self] data in
             guard let self else { return }
@@ -735,25 +677,14 @@ final class AppViewModel {
     }
 
     private func acceptContextSuggestion() {
-        let bundleID = processingCoordinator.lastSourceAppBundleID
-        guard !bundleID.isEmpty else { return }
-        contextAwareService.recordAccept(for: bundleID, settings: settings)
+        guard let item = overlayService.currentItem, !item.sourceAppBundleID.isEmpty else { return }
+        contextAwareService.recordAccept(for: item.sourceAppBundleID, settings: settings)
+        processingCoordinator.queueClipboardOptimization(item.originalData, sourceBundleID: item.sourceAppBundleID)
         overlayService.dismiss()
-        // Re-process with the suggested preset
-        if let data = processingCoordinator.lastOriginalData {
-            Task {
-                await processingCoordinator.processImageData(
-                    data, source: .clipboard, fileName: nil,
-                    outputFormatOverride: nil, targetDimensions: nil,
-                    sourceBundleID: bundleID
-                )
-            }
-        }
     }
 
     private func dismissContextSuggestion() {
-        let bundleID = processingCoordinator.lastSourceAppBundleID
-        guard !bundleID.isEmpty else { return }
+        guard let bundleID = overlayService.currentItem?.sourceAppBundleID, !bundleID.isEmpty else { return }
         contextAwareService.recordDismiss(for: bundleID, settings: settings)
         // Don't dismiss overlay — user keeps the current optimization
     }
