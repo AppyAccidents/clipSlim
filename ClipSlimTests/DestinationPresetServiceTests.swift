@@ -57,6 +57,113 @@ final class DestinationPresetServiceTests: XCTestCase {
         original.data + Data(preset.rawValue.utf8)
     }
 
+    /// Runs `interrupt` while the `preset` version is encoding, then delivers that version.
+    private func interruptTransform(of preset: OptimizationPreset, with interrupt: @escaping () async -> Void) {
+        let real = service.transform
+        var pending: (() async -> Void)? = interrupt
+        service.transform = { original, requested in
+            if requested == preset, let action = pending {
+                pending = nil
+                await action()
+            }
+            return await real(original, requested)
+        }
+    }
+
+    func testOverrideSkippedByDisableDoesNotBlockAppRulesOnResume() async {
+        startSession()
+        await service.destinationDidChange(to: slack)
+        interruptTransform(of: .lossless) { [unowned self] in enabled = false }
+
+        await service.setOverride(.lossless, frontmostBundleID: slack)
+
+        XCTAssertNil(service.overridePreset)
+        XCTAssertEqual(clipboard(), expected(.compressed))
+        XCTAssertEqual(writes.count, 1)
+        enabled = true
+        await service.destinationDidChange(to: figma)
+        XCTAssertEqual(clipboard(), expected(.highQuality))
+    }
+
+    func testOverrideSkippedByDisableKeepsPriorSuccessfulOverride() async {
+        startSession()
+        await service.setOverride(.lossless, frontmostBundleID: slack)
+        interruptTransform(of: .compressed) { [unowned self] in enabled = false }
+
+        await service.setOverride(.compressed, frontmostBundleID: slack)
+
+        XCTAssertEqual(service.overridePreset, .lossless)
+        enabled = true
+        await service.destinationDidChange(to: figma)
+        XCTAssertEqual(clipboard(), expected(.lossless))
+    }
+
+    func testClearingOverrideSkippedByDisableKeepsIt() async {
+        startSession()
+        await service.setOverride(.lossless, frontmostBundleID: slack)
+        interruptTransform(of: .highQuality) { [unowned self] in enabled = false }
+
+        await service.setOverride(nil, frontmostBundleID: figma)
+
+        XCTAssertEqual(service.overridePreset, .lossless)
+        XCTAssertEqual(clipboard(), expected(.lossless))
+    }
+
+    func testStaleOverrideCannotUndoNewerChoiceAfterDisable() async {
+        startSession()
+        interruptTransform(of: .lossless) { [unowned self] in
+            await service.setOverride(.compressed, frontmostBundleID: slack)
+            enabled = false
+        }
+
+        await service.setOverride(.lossless, frontmostBundleID: slack)
+
+        XCTAssertEqual(service.overridePreset, .compressed)
+        XCTAssertEqual(clipboard(), expected(.compressed))
+        XCTAssertEqual(writes.count, 1)
+    }
+
+    func testFailedOverrideAndFailedDestinationRuleRestoreBaseline() async {
+        startSession()
+        await service.destinationDidChange(to: slack)
+        let real = service.transform
+        service.transform = { [unowned self] original, preset in
+            if preset == .lossless {
+                // The user moves to Figma while the override is encoding; both then fail.
+                await service.destinationDidChange(to: figma)
+                return nil
+            }
+            return preset == .highQuality ? nil : await real(original, preset)
+        }
+
+        await service.setOverride(.lossless, frontmostBundleID: slack)
+
+        XCTAssertNil(service.overridePreset)
+        XCTAssertEqual(clipboard(), baseline.data)
+    }
+
+    func testNewerSwitchDuringRollbackBeatsItsFallback() async {
+        startSession()
+        await service.destinationDidChange(to: slack)
+        var slackRuleFails = false
+        let real = service.transform
+        service.transform = { [unowned self] original, preset in
+            if preset == .lossless {
+                slackRuleFails = true
+                return nil
+            }
+            if slackRuleFails, preset == .compressed {
+                await service.destinationDidChange(to: figma)
+                return nil
+            }
+            return await real(original, preset)
+        }
+
+        await service.setOverride(.lossless, frontmostBundleID: slack)
+
+        XCTAssertEqual(clipboard(), expected(.highQuality))
+    }
+
     func testMappedAppGetsPresetBuiltFromOriginal() async {
         startSession()
         await service.destinationDidChange(to: slack)
@@ -706,6 +813,29 @@ final class ClipboardPipelineTests: XCTestCase {
         await service.setOverride(.compressed, frontmostBundleID: slack)
         XCTAssertNil(service.overridePreset)
         settings.pauseUntil = nil
+        await service.destinationDidChange(to: slack)
+        XCTAssertEqual(width(), 1280)
+    }
+
+    func testPauseDuringOverrideDoesNotStickAfterResume() async {
+        let image = png(2600, 300)
+        copy(image)
+        await optimize(image)
+        let real = service.transform
+        service.transform = { [unowned self] original, preset in
+            let payload = await real(original, preset)
+            if preset == .compressed, frontmost == finder {
+                settings.pauseUntil = Date().addingTimeInterval(60)
+            }
+            return payload
+        }
+
+        await service.setOverride(.compressed, frontmostBundleID: finder)
+
+        XCTAssertNil(service.overridePreset)
+        XCTAssertEqual(width(), 1920)
+        settings.pauseUntil = nil
+        frontmost = slack
         await service.destinationDidChange(to: slack)
         XCTAssertEqual(width(), 1280)
     }

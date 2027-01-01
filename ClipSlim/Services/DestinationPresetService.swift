@@ -46,6 +46,15 @@ final class DestinationPresetService {
         return items.joined().count > 1 ? items : []
     }
 
+    private enum Outcome {
+        /// The clipboard holds the requested version.
+        case applied
+        /// The preset could not be produced.
+        case failed
+        /// Disabled, superseded or the session ended, so the request never reached the clipboard.
+        case skipped
+    }
+
     private struct Session {
         let original: Payload
         /// What the copy-time pass left on the clipboard, restored for apps without a rule.
@@ -148,9 +157,13 @@ final class DestinationPresetService {
             return
         }
         guard overridePreset == nil else { return }
+        await followAppRule(for: bundleID)
+    }
+
+    private func followAppRule(for bundleID: String) async {
         let request = generation + 1
         // A rule that cannot be applied must not leave the previous app's version behind.
-        if await !apply(presetForApp(bundleID)), request == generation {
+        if await apply(presetForApp(bundleID)) == .failed, request == generation {
             await apply(nil)
         }
     }
@@ -168,49 +181,54 @@ final class DestinationPresetService {
             : frontmostBundleID
         overridePreset = preset
         let request = generation + 1
-        if await apply(preset ?? presetForApp(app)) {
-            if request == generation { appliedOverride = preset }
+        let outcome = await apply(preset ?? presetForApp(app))
+        guard request == generation, session != nil else { return }
+        guard outcome != .applied else {
+            appliedOverride = preset
             return
         }
-        guard request == generation, session != nil else { return }
+        // The choice never reached the clipboard, so it must not keep blocking app rules.
         overridePreset = appliedOverride
-        await apply(appliedOverride ?? presetForApp(latestDestination ?? app))
+        if let appliedOverride {
+            await apply(appliedOverride)
+        } else {
+            await followAppRule(for: latestDestination ?? app)
+        }
     }
 
-    /// Returns false only when the preset could not be produced.
     @discardableResult
-    private func apply(_ preset: OptimizationPreset?) async -> Bool {
+    private func apply(_ preset: OptimizationPreset?) async -> Outcome {
         // Any newer request makes older in-flight results stale, even one that writes nothing.
         generation += 1
         let request = generation
 
-        guard isEnabled(), let active = session else { return true }
+        guard isEnabled(), let active = session else { return .skipped }
         guard pasteboard.changeCount == active.changeCount else {
             end()
-            return true
+            return .skipped
         }
 
         var desired = active.baseline
         if let preset {
             guard let transformed = await transform(active.original, preset) else {
                 if request == generation, pasteboard.changeCount != active.changeCount { end() }
-                return false
+                return .failed
             }
             desired = transformed
         }
 
-        guard request == generation, isEnabled(), var latest = session else { return true }
+        guard request == generation, isEnabled(), var latest = session else { return .skipped }
         guard pasteboard.changeCount == latest.changeCount else {
             end()
-            return true
+            return .skipped
         }
-        guard desired != latest.current else { return true }
+        guard desired != latest.current else { return .applied }
 
-        guard desired.write(to: pasteboard) else { end(); return true }
+        guard desired.write(to: pasteboard) else { end(); return .skipped }
         latest.current = desired
         latest.changeCount = pasteboard.changeCount
         session = latest
         didWrite(latest.original, desired)
-        return true
+        return .applied
     }
 }
