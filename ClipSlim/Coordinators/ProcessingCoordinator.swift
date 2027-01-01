@@ -998,6 +998,21 @@ final class ProcessingCoordinator {
         lastOptimizedFormat = ImageFormat.allCases.first { $0.utType == written.type.rawValue } ?? detectFormat(from: written.data)
     }
 
+    func originalForUndo() -> DestinationPresetService.Payload? {
+        if let service = destinationPresetService, service.hasSession {
+            // A newer copy invalidates this undo. Never fall through to an older image.
+            guard let original = service.takeOriginalForUndo() else { return nil }
+            // The lossless pass may have skipped the write that normally updates history.
+            lastOriginalData = original.data
+            lastOriginalFormat = ImageFormat.allCases.first { $0.utType == original.type.rawValue }
+                ?? detectFormat(from: original.data)
+            return original
+        }
+        guard let data = lastOriginalData else { return nil }
+        return DestinationPresetService.payload(for: data)
+            ?? .init(data: data, type: NSPasteboard.PasteboardType(lastOriginalFormat.utType))
+    }
+
     private func trackForDestination(original: Data, written: Data?, sourceBundleID: String, changeCount: Int) async {
         guard let service = destinationPresetService,
               NSPasteboard.general.changeCount == changeCount,

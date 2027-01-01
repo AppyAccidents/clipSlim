@@ -176,6 +176,34 @@ final class DestinationPresetServiceTests: XCTestCase {
         XCTAssertEqual(clipboard(), Data("newer".utf8))
     }
 
+    func testRepeatedUndoAfterSkippedWriteKeepsCurrentImageAndType() throws {
+        let coordinator = ProcessingCoordinator()
+        coordinator.destinationPresetService = service
+        coordinator.commitDestinationWrite(original: original, written: baseline)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let current = Payload(data: try XCTUnwrap(bitmap.tiffRepresentation), type: .tiff)
+        copy(current)
+        service.begin(original: current, baseline: current, sourceBundleID: "com.apple.finder")
+        XCTAssertEqual(coordinator.originalForUndo(), current)
+        XCTAssertFalse(service.hasSession)
+        XCTAssertEqual(coordinator.originalForUndo(), current)
+        XCTAssertEqual(coordinator.lastOptimizedData, baseline.data)
+    }
+
+    func testInvalidatedUndoDoesNotFallBackToOlderResult() {
+        let coordinator = ProcessingCoordinator()
+        coordinator.destinationPresetService = service
+        coordinator.commitDestinationWrite(original: baseline, written: baseline)
+        startSession()
+        copy(Payload(data: Data("newer".utf8), type: .string))
+        XCTAssertNil(coordinator.originalForUndo())
+        XCTAssertFalse(service.hasSession)
+        XCTAssertEqual(clipboard(), Data("newer".utf8))
+    }
+
     func testPayloadKeepsRealImageType() {
         let bitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
