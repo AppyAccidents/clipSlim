@@ -161,10 +161,19 @@ final class DestinationPresetService {
     }
 
     private func followAppRule(for bundleID: String) async {
-        let request = generation + 1
+        var request = generation + 1
+        var outcome = await apply(presetForApp(bundleID))
         // A rule that cannot be applied must not leave the previous app's version behind.
-        if await apply(presetForApp(bundleID)) == .failed, request == generation {
-            await apply(nil)
+        if outcome == .failed, request == generation {
+            request += 1
+            outcome = await apply(nil)
+        }
+        guard request == generation, session != nil else { return }
+        if outcome == .applied {
+            appliedOverride = nil
+        } else if !isEnabled() {
+            // This switch overtook a clear that never reached the clipboard, which still holds the override.
+            overridePreset = appliedOverride
         }
     }
 
@@ -185,6 +194,12 @@ final class DestinationPresetService {
         guard request == generation, session != nil else { return }
         guard outcome != .applied else {
             appliedOverride = preset
+            return
+        }
+        if preset == nil, outcome == .failed {
+            // The rule cannot be produced, but clearing was explicit: go back to the copy-time result.
+            appliedOverride = nil
+            await apply(nil)
             return
         }
         // The choice never reached the clipboard, so it must not keep blocking app rules.
@@ -212,7 +227,7 @@ final class DestinationPresetService {
         if let preset {
             guard let transformed = await transform(active.original, preset) else {
                 if request == generation, pasteboard.changeCount != active.changeCount { end() }
-                return .failed
+                return isEnabled() ? .failed : .skipped
             }
             desired = transformed
         }

@@ -599,6 +599,7 @@ final class ProcessingCoordinator {
     func processClipboardPDF(_ data: Data, sourceBundleID: String?) async {
         guard settings.pdfCompressionEnabled else {
             log.app("PDF compression disabled, skipping clipboard PDF")
+            dismissStaleOverlay()
             return
         }
 

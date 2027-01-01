@@ -164,6 +164,104 @@ final class DestinationPresetServiceTests: XCTestCase {
         XCTAssertEqual(clipboard(), expected(.highQuality))
     }
 
+    private func encoded(_ original: Payload, _ preset: OptimizationPreset) -> Payload {
+        Payload(data: original.data + Data(preset.rawValue.utf8), type: .png)
+    }
+
+    /// Figma's rule cannot be produced. `interrupt` runs once, during that first failing attempt,
+    /// after the failing mock has been swapped out so nothing it triggers can re-enter it.
+    private func failFigmaRule(during interrupt: @escaping () async -> Void = {}) {
+        service.transform = { [unowned self] original, preset in
+            guard preset == .highQuality else { return encoded(original, preset) }
+            service.transform = { [unowned self] original, preset in
+                preset == .highQuality ? nil : encoded(original, preset)
+            }
+            await interrupt()
+            return nil
+        }
+    }
+
+    func testClearingOverrideWithUnencodableRuleReturnsToAutomaticBaseline() async {
+        startSession()
+        await service.setOverride(.lossless, frontmostBundleID: slack)
+        failFigmaRule()
+
+        await service.setOverride(nil, frontmostBundleID: figma)
+
+        XCTAssertNil(service.overridePreset)
+        XCTAssertEqual(clipboard(), baseline.data)
+        await service.destinationDidChange(to: slack)
+        XCTAssertEqual(clipboard(), expected(.compressed))
+    }
+
+    func testPauseDuringFailingClearKeepsOverride() async {
+        startSession()
+        await service.setOverride(.lossless, frontmostBundleID: slack)
+        failFigmaRule { [unowned self] in enabled = false }
+
+        await service.setOverride(nil, frontmostBundleID: figma)
+
+        XCTAssertEqual(service.overridePreset, .lossless)
+        XCTAssertEqual(clipboard(), expected(.lossless))
+    }
+
+    func testNewerChoiceDuringFailingClearWins() async {
+        startSession()
+        await service.setOverride(.lossless, frontmostBundleID: slack)
+        failFigmaRule { [unowned self] in
+            await service.setOverride(.compressed, frontmostBundleID: figma)
+        }
+
+        await service.setOverride(nil, frontmostBundleID: figma)
+
+        XCTAssertEqual(service.overridePreset, .compressed)
+        XCTAssertEqual(clipboard(), expected(.compressed))
+    }
+
+    func testNewerCopyDuringFailingClearIsUntouched() async {
+        startSession()
+        await service.setOverride(.lossless, frontmostBundleID: slack)
+        failFigmaRule { [unowned self] in copy(Payload(data: Data("newer".utf8), type: .string)) }
+
+        await service.setOverride(nil, frontmostBundleID: figma)
+
+        XCTAssertFalse(service.hasSession)
+        XCTAssertEqual(clipboard(), Data("newer".utf8))
+    }
+
+    func testClearedOverrideIsNotRestoredAfterAppSwitchSupersedesTheClear() async {
+        startSession()
+        await service.setOverride(.lossless, frontmostBundleID: slack)
+        failFigmaRule { [unowned self] in await service.destinationDidChange(to: slack) }
+        await service.setOverride(nil, frontmostBundleID: figma)
+        XCTAssertEqual(clipboard(), expected(.compressed))
+
+        service.transform = { [unowned self] original, preset in
+            preset == .custom ? nil : encoded(original, preset)
+        }
+        await service.setOverride(.custom, frontmostBundleID: slack)
+
+        XCTAssertNil(service.overridePreset)
+        XCTAssertEqual(clipboard(), expected(.compressed))
+    }
+
+    func testPauseAfterAppSwitchSupersedesTheClearKeepsOverride() async {
+        startSession()
+        await service.setOverride(.lossless, frontmostBundleID: slack)
+        failFigmaRule { [unowned self] in
+            service.transform = { [unowned self] original, preset in
+                enabled = false
+                return encoded(original, preset)
+            }
+            await service.destinationDidChange(to: slack)
+        }
+
+        await service.setOverride(nil, frontmostBundleID: figma)
+
+        XCTAssertEqual(service.overridePreset, .lossless)
+        XCTAssertEqual(clipboard(), expected(.lossless))
+    }
+
     func testMappedAppGetsPresetBuiltFromOriginal() async {
         startSession()
         await service.destinationDidChange(to: slack)
@@ -716,7 +814,7 @@ final class ClipboardPipelineTests: XCTestCase {
         service.transform = { [unowned self] in await coordinator.destinationPayload(for: $0, preset: $1) }
         service.didWrite = { [unowned self] original, written in
             coordinator.commitDestinationWrite(original: original, written: written)
-            watcher.updateHashTracking(data: written.data)
+            watcher.updateHashTracking(data: written.data, isOriginal: written.data == original.data)
         }
     }
 
@@ -838,6 +936,65 @@ final class ClipboardPipelineTests: XCTestCase {
         frontmost = slack
         await service.destinationDidChange(to: slack)
         XCTAssertEqual(width(), 1280)
+    }
+
+    private func showOverlay(for data: Data) {
+        let result = OptimizationResult(
+            originalSize: data.count, optimizedSize: data.count, format: .png, duration: 0,
+            originalDimensions: (1, 1), optimizedDimensions: (1, 1)
+        )
+        // `updateContent` tracks the item without putting a panel on screen.
+        coordinator.overlayService.updateContent(OverlayItem(
+            originalData: data, optimizedData: data, result: result,
+            formatOverrideSelection: .png, sourceAppBundleID: finder
+        ))
+    }
+
+    func testSkippedPDFDismissesStaleOverlay() async {
+        settings.pdfCompressionEnabled = false
+        let image = png(2600, 300)
+        copy(image)
+        await optimize(image)
+        showOverlay(for: image)
+        let pdf = Data("%PDF-newer".utf8)
+        copy(pdf, type: .pdf)
+
+        await coordinator.processClipboardPDF(pdf, sourceBundleID: finder)
+
+        XCTAssertNil(coordinator.overlayService.currentItem)
+        XCTAssertEqual(pasteboard.data(forType: .pdf), pdf)
+    }
+
+    func testSkippedPDFKeepsOverlayThatStillOwnsTheClipboard() async {
+        settings.pdfCompressionEnabled = false
+        let image = png(2600, 300)
+        copy(image)
+        await optimize(image)
+        showOverlay(for: image)
+
+        // A late skip for a PDF that is no longer on the clipboard.
+        await coordinator.processClipboardPDF(Data("%PDF-older".utf8), sourceBundleID: finder)
+
+        XCTAssertEqual(coordinator.overlayService.currentItem?.originalData, image)
+    }
+
+    func testOriginalRestoredByAppSwitchCanBeCopiedAgain() async throws {
+        useSkippingPreset()
+        let image = png(2600, 300)
+        var detected = 0
+        watcher.onImageDetected = { _ in detected += 1 }
+        watcher.start()
+        copy(image)
+        try await Task.sleep(for: .seconds(0.8))
+        await optimize(image)
+        await service.destinationDidChange(to: slack)
+        await service.destinationDidChange(to: "com.unknown")
+        XCTAssertEqual(pasteboard.data(forType: .png), image)
+
+        copy(image)
+        try await Task.sleep(for: .seconds(1.2))
+
+        XCTAssertEqual(detected, 2)
     }
 
     func testFailedOverrideDoesNotStickOrBlockAppRules() async {
