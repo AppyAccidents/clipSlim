@@ -6,6 +6,13 @@ import UniformTypeIdentifiers
 @Observable
 final class ClipboardWatcher {
 
+    private let pasteboard: NSPasteboard
+    var changeCount: Int { pasteboard.changeCount }
+
+    init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+    }
+
     private(set) var isWatching = false
     private(set) var currentPollInterval: TimeInterval = PollingProfile.active.rawValue
 
@@ -16,6 +23,9 @@ final class ClipboardWatcher {
     private var lastChangeDate = Date()
 
     private let log = Logger.shared
+
+    /// The app a newly detected copy is credited to: the last one activated before detection.
+    private(set) var sourceAppBundleID = ""
 
     var onImageDetected: ((Data) -> Void)?
     var onVideoDetected: ((Data) -> Void)?
@@ -38,7 +48,7 @@ final class ClipboardWatcher {
     func start() {
         guard !isWatching else { return }
         isWatching = true
-        lastSeenChangeCount = NSPasteboard.general.changeCount
+        lastSeenChangeCount = pasteboard.changeCount
         lastChangeDate = Date()
         scheduleTimer(interval: PollingProfile.active.rawValue)
         log.clipboard("Clipboard watcher started (changeCount: \(lastSeenChangeCount))")
@@ -50,6 +60,12 @@ final class ClipboardWatcher {
         isWatching = false
         currentPollInterval = PollingProfile.active.rawValue
         log.clipboard("Clipboard watcher stopped")
+    }
+
+    /// Call on app activation. Anything copied but not yet polled belongs to the app being left.
+    func appDidActivate(_ bundleID: String) {
+        if isWatching { checkClipboard() }
+        sourceAppBundleID = bundleID
     }
 
     func shutdown() {
@@ -64,10 +80,6 @@ final class ClipboardWatcher {
     }
 
     func writeToPasteboard(data: Data, format: ImageFormat) {
-        isWritingToPasteboard = true
-        let pb = NSPasteboard.general
-        pb.clearContents()
-
         let pasteboardType: NSPasteboard.PasteboardType = {
             switch format {
             case .png:
@@ -80,31 +92,60 @@ final class ClipboardWatcher {
                 return NSPasteboard.PasteboardType(ImageFormat.avif.utType)
             }
         }()
-        pb.setData(data, forType: pasteboardType)
+        writeToPasteboard(data: data, type: pasteboardType)
+    }
+
+    @discardableResult
+    func writeToPasteboard(data: Data, type: NSPasteboard.PasteboardType) -> Int? {
+        isWritingToPasteboard = true
+        let pb = pasteboard
+        pb.clearContents()
+        guard pb.setData(data, forType: type) else {
+            isWritingToPasteboard = false
+            return nil
+        }
 
         lastSeenChangeCount = pb.changeCount
         lastWrittenHash = sha256(data)
         lastChangeDate = Date()
         isWritingToPasteboard = false
 
-        log.clipboard("Wrote optimized \(format.rawValue) to pasteboard (changeCount: \(lastSeenChangeCount))")
+        log.clipboard("Wrote \(type.rawValue) to pasteboard (changeCount: \(lastSeenChangeCount))")
+        return lastSeenChangeCount
     }
 
-    /// Public convenience to read current image data from the general pasteboard.
+    /// Writes a payload with everything originally copied alongside it.
+    /// A restored original is not remembered as output, so copying it again is handled normally.
+    func write(_ payload: DestinationPresetService.Payload, isOriginal: Bool) -> Int? {
+        isWritingToPasteboard = true
+        defer { isWritingToPasteboard = false }
+        guard payload.write(to: pasteboard) else { return nil }
+        lastSeenChangeCount = pasteboard.changeCount
+        lastWrittenHash = isOriginal ? "" : sha256(payload.data)
+        lastChangeDate = Date()
+        log.clipboard("Wrote \(payload.type.rawValue) to pasteboard (changeCount: \(lastSeenChangeCount))")
+        return lastSeenChangeCount
+    }
+
+    func snapshot() -> [[DestinationPresetService.Representation]] {
+        DestinationPresetService.snapshot(of: pasteboard)
+    }
+
+    /// Public convenience to read current image data from the watched pasteboard.
     func readImageFromPasteboard() -> Data? {
-        extractImageData(from: NSPasteboard.general)
+        extractImageData(from: pasteboard)
     }
 
-    func updateHashTracking(data: Data) {
-        let pb = NSPasteboard.general
+    func updateHashTracking(data: Data, isOriginal: Bool = false) {
+        let pb = pasteboard
         lastSeenChangeCount = pb.changeCount
-        lastWrittenHash = sha256(data)
+        lastWrittenHash = isOriginal ? "" : sha256(data)
         lastChangeDate = Date()
         log.clipboard("Updated hash tracking without pasteboard write (changeCount: \(lastSeenChangeCount))")
     }
 
     func removeImageContentSafely() -> Bool {
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         guard let items = pb.pasteboardItems, !items.isEmpty else { return false }
 
         var rebuilt: [NSPasteboardItem] = []
@@ -197,7 +238,7 @@ final class ClipboardWatcher {
     }
 
     private func checkClipboard() {
-        let pb = NSPasteboard.general
+        let pb = pasteboard
         let currentChangeCount = pb.changeCount
 
         if currentChangeCount == lastSeenChangeCount {

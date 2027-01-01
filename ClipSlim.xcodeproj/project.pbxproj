@@ -34,6 +34,7 @@
 		A1000024000000000000001E /* VibeCheckTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000024000000000000001E /* VibeCheckTheme.swift */; };
 		A1000025000000000000001F /* Logger.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000025000000000000001F /* Logger.swift */; };
 		A10000260000000000000020 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000260000000000000020 /* Assets.xcassets */; };
+		A10000260000000000000021 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000260000000000000021 /* PrivacyInfo.xcprivacy */; };
 		A10000270000000000000021 /* ImageOptimizerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000270000000000000021 /* ImageOptimizerTests.swift */; };
 		A10000310000000000000031 /* IgnoreCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000310000000000000031 /* IgnoreCache.swift */; };
 		A10000320000000000000032 /* OverlayService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000320000000000000032 /* OverlayService.swift */; };
@@ -70,6 +71,7 @@
 		A10000740000000000000074 /* ClipboardHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000740000000000000074 /* ClipboardHistoryView.swift */; };
 		A10000750000000000000075 /* AppPresetMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000750000000000000075 /* AppPresetMapping.swift */; };
 		A10000760000000000000076 /* ContextAwareService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000760000000000000076 /* ContextAwareService.swift */; };
+		A1D1D1D1D1D1D1D1D1D1D1D1 /* DestinationPresetService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D1D1D1D1D1D1D1D1D1D1D1 /* DestinationPresetService.swift */; };
 		A10000770000000000000077 /* AppMappingsTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000770000000000000077 /* AppMappingsTab.swift */; };
 		A10000780000000000000078 /* QualityScorer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000780000000000000078 /* QualityScorer.swift */; };
 		A10000790000000000000079 /* FolderRule.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000790000000000000079 /* FolderRule.swift */; };
@@ -83,6 +85,7 @@
 		A10000870000000000000087 /* RuleEvaluatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000870000000000000087 /* RuleEvaluatorTests.swift */; };
 		A10000880000000000000088 /* PipelineStepTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000880000000000000088 /* PipelineStepTests.swift */; };
 		A10000890000000000000089 /* ContextAwareServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000890000000000000089 /* ContextAwareServiceTests.swift */; };
+		A1D2D2D2D2D2D2D2D2D2D2D2 /* DestinationPresetServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D2D2D2D2D2D2D2D2D2D2D2 /* DestinationPresetServiceTests.swift */; };
 		A10000900000000000000090 /* DuplicateHashService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000900000000000000090 /* DuplicateHashService.swift */; };
 		A10000910000000000000091 /* MetadataPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000910000000000000091 /* MetadataPolicy.swift */; };
 		A10000920000000000000092 /* MetadataPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000920000000000000092 /* MetadataPolicyTests.swift */; };
@@ -154,6 +157,7 @@
 		B1000024000000000000001E /* VibeCheckTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VibeCheckTheme.swift; sourceTree = "<group>"; };
 		B1000025000000000000001F /* Logger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Logger.swift; sourceTree = "<group>"; };
 		B10000260000000000000020 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B10000260000000000000021 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		B10000270000000000000021 /* ImageOptimizerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageOptimizerTests.swift; sourceTree = "<group>"; };
 		B10000280000000000000022 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B10000290000000000000023 /* ClipSlim.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ClipSlim.entitlements; sourceTree = "<group>"; };
@@ -192,6 +196,7 @@
 		B10000740000000000000074 /* ClipboardHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardHistoryView.swift; sourceTree = "<group>"; };
 		B10000750000000000000075 /* AppPresetMapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPresetMapping.swift; sourceTree = "<group>"; };
 		B10000760000000000000076 /* ContextAwareService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextAwareService.swift; sourceTree = "<group>"; };
+		B1D1D1D1D1D1D1D1D1D1D1D1 /* DestinationPresetService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DestinationPresetService.swift; sourceTree = "<group>"; };
 		B10000770000000000000077 /* AppMappingsTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppMappingsTab.swift; sourceTree = "<group>"; };
 		B10000780000000000000078 /* QualityScorer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QualityScorer.swift; sourceTree = "<group>"; };
 		B10000790000000000000079 /* FolderRule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderRule.swift; sourceTree = "<group>"; };
@@ -205,6 +210,7 @@
 		B10000870000000000000087 /* RuleEvaluatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuleEvaluatorTests.swift; sourceTree = "<group>"; };
 		B10000880000000000000088 /* PipelineStepTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PipelineStepTests.swift; sourceTree = "<group>"; };
 		B10000890000000000000089 /* ContextAwareServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextAwareServiceTests.swift; sourceTree = "<group>"; };
+		B1D2D2D2D2D2D2D2D2D2D2D2 /* DestinationPresetServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DestinationPresetServiceTests.swift; sourceTree = "<group>"; };
 		B10000900000000000000090 /* DuplicateHashService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DuplicateHashService.swift; sourceTree = "<group>"; };
 		B10000910000000000000091 /* MetadataPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetadataPolicy.swift; sourceTree = "<group>"; };
 		B10000920000000000000092 /* MetadataPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetadataPolicyTests.swift; sourceTree = "<group>"; };
@@ -299,6 +305,7 @@
 				B10000870000000000000087 /* RuleEvaluatorTests.swift */,
 				B10000880000000000000088 /* PipelineStepTests.swift */,
 				B10000890000000000000089 /* ContextAwareServiceTests.swift */,
+				B1D2D2D2D2D2D2D2D2D2D2D2 /* DestinationPresetServiceTests.swift */,
 				B10000920000000000000092 /* MetadataPolicyTests.swift */,
 				B10000980000000000000098 /* FileTypeTests.swift */,
 				B10000990000000000000099 /* VideoOptimizerTests.swift */,
@@ -371,6 +378,7 @@
 				B10000710000000000000071 /* StatsService.swift */,
 				B10000730000000000000073 /* ClipboardHistoryService.swift */,
 				B10000760000000000000076 /* ContextAwareService.swift */,
+				B1D1D1D1D1D1D1D1D1D1D1D1 /* DestinationPresetService.swift */,
 				B10000780000000000000078 /* QualityScorer.swift */,
 				B10000800000000000000080 /* RuleEvaluator.swift */,
 				B10000830000000000000083 /* SessionLogExporter.swift */,
@@ -433,6 +441,7 @@
 				B10000280000000000000022 /* Info.plist */,
 				B10000290000000000000023 /* ClipSlim.entitlements */,
 				B10000260000000000000020 /* Assets.xcassets */,
+				B10000260000000000000021 /* PrivacyInfo.xcprivacy */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -591,6 +600,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000260000000000000020 /* Assets.xcassets in Resources */,
+				A10000260000000000000021 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -666,6 +676,7 @@
 				A10000740000000000000074 /* ClipboardHistoryView.swift in Sources */,
 				A10000750000000000000075 /* AppPresetMapping.swift in Sources */,
 				A10000760000000000000076 /* ContextAwareService.swift in Sources */,
+				A1D1D1D1D1D1D1D1D1D1D1D1 /* DestinationPresetService.swift in Sources */,
 				A10000770000000000000077 /* AppMappingsTab.swift in Sources */,
 				A10000780000000000000078 /* QualityScorer.swift in Sources */,
 				A10000790000000000000079 /* FolderRule.swift in Sources */,
@@ -702,6 +713,7 @@
 				A10000870000000000000087 /* RuleEvaluatorTests.swift in Sources */,
 				A10000880000000000000088 /* PipelineStepTests.swift in Sources */,
 				A10000890000000000000089 /* ContextAwareServiceTests.swift in Sources */,
+				A1D2D2D2D2D2D2D2D2D2D2D2 /* DestinationPresetServiceTests.swift in Sources */,
 				A10000920000000000000092 /* MetadataPolicyTests.swift in Sources */,
 				A10000980000000000000098 /* FileTypeTests.swift in Sources */,
 				A10000990000000000000099 /* VideoOptimizerTests.swift in Sources */,
@@ -856,7 +868,7 @@
 				CODE_SIGN_ENTITLEMENTS = ClipSlim/Resources/ClipSlim.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 12;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 56ZVD96SR4;
 				ENABLE_APP_SANDBOX = YES;
@@ -869,7 +881,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.appyaccidents.ClipSlim;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -884,7 +896,7 @@
 				CODE_SIGN_ENTITLEMENTS = ClipSlim/Resources/ClipSlim.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 12;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 56ZVD96SR4;
 				ENABLE_APP_SANDBOX = YES;
@@ -897,7 +909,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.appyaccidents.ClipSlim;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -911,11 +923,11 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 12;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 56ZVD96SR4;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.appyaccidents.ClipSlimTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -930,11 +942,11 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 11;
+				CURRENT_PROJECT_VERSION = 12;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 56ZVD96SR4;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 2.0.0;
+				MARKETING_VERSION = 2.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.appyaccidents.ClipSlimTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;

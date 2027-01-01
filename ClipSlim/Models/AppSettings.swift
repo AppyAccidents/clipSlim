@@ -153,6 +153,8 @@ final class AppSettings {
     // F1: Context-Aware
     var appPresetMappingsData: String { didSet { defaults.set(appPresetMappingsData, forKey: Keys.appPresetMappingsData) } }
 
+    var destinationPresetsEnabled: Bool { didSet { defaults.set(destinationPresetsEnabled, forKey: Keys.destinationPresetsEnabled) } }
+
     // F9: Folder Rules
     var folderRulesData: String { didSet { defaults.set(folderRulesData, forKey: Keys.folderRulesData) } }
 
@@ -209,6 +211,7 @@ final class AppSettings {
         static let qualityGuardEnabled = "qualityGuardEnabled"
         static let qualityGuardThreshold = "qualityGuardThreshold"
         static let appPresetMappingsData = "appPresetMappingsData"
+        static let destinationPresetsEnabled = "destinationPresetsEnabled"
         static let folderRulesData = "folderRulesData"
         static let watermarkConfigData = "watermarkConfigData"
         static let shortcutBindingsData = "shortcutBindingsData"
@@ -285,6 +288,7 @@ final class AppSettings {
         qualityGuardEnabled = defaults.object(forKey: Keys.qualityGuardEnabled) as? Bool ?? true
         qualityGuardThreshold = defaults.object(forKey: Keys.qualityGuardThreshold) as? Double ?? 0.90
         appPresetMappingsData = defaults.string(forKey: Keys.appPresetMappingsData) ?? "[]"
+        destinationPresetsEnabled = defaults.object(forKey: Keys.destinationPresetsEnabled) as? Bool ?? false
         folderRulesData = defaults.string(forKey: Keys.folderRulesData) ?? "[]"
         watermarkConfigData = defaults.string(forKey: Keys.watermarkConfigData) ?? ""
         shortcutBindingsData = defaults.string(forKey: Keys.shortcutBindingsData) ?? ""
@@ -499,6 +503,9 @@ final class AppSettings {
     }
     var qualityGuardEnabledBinding: Binding<Bool> {
         Binding(get: { self.qualityGuardEnabled }, set: { self.qualityGuardEnabled = $0 })
+    }
+    var destinationPresetsEnabledBinding: Binding<Bool> {
+        Binding(get: { self.destinationPresetsEnabled }, set: { self.destinationPresetsEnabled = $0 })
     }
     var qualityGuardThresholdBinding: Binding<Double> {
         Binding(get: { self.qualityGuardThreshold }, set: { self.qualityGuardThreshold = $0 })

@@ -8,6 +8,7 @@ enum CropShape: String, CaseIterable {
 }
 
 struct OverlayItem {
+    let id = UUID()
     let originalData: Data
     let optimizedData: Data
     let result: OptimizationResult
@@ -63,6 +64,7 @@ struct OverlayItem {
 final class OverlayService {
     private(set) var currentItem: OverlayItem?
 
+    var onCopyOptimized: (() -> Void)?
     var onUndo: (() -> Void)?
     var onSaveAs: (() -> Void)?
     var onRemoveClipboardImage: (() -> Void)?
@@ -81,9 +83,13 @@ final class OverlayService {
 
     private let autoDismissSeconds: TimeInterval = 5.0
 
+    func updateContent(_ item: OverlayItem) {
+        currentItem = item
+    }
+
     // Chosen anchor: top-right of the screen where the cursor is, so the overlay follows the active monitor.
     func show(item: OverlayItem) {
-        currentItem = item
+        updateContent(item)
         ensurePanel()
         positionPanel()
         panel?.orderFrontRegardless()
@@ -113,6 +119,7 @@ final class OverlayService {
         panel?.contentView = nil
         panel = nil
         currentItem = nil
+        onCopyOptimized = nil
         onUndo = nil
         onSaveAs = nil
         onRemoveClipboardImage = nil
