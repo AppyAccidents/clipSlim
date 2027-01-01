@@ -324,6 +324,34 @@ final class DestinationPresetServiceTests: XCTestCase {
         XCTAssertEqual(clipboard(), Data("newer".utf8))
     }
 
+    func testOverlaySaveUsesDisplayedBytesAndExtensionAfterFolderJob() async throws {
+        let coordinator = coordinatorWithTrackedImage()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        for isPDF in [false, true] {
+            let displayed = isPDF ? Data("%PDF-displayed".utf8) : baseline.data
+            let result = OptimizationResult(
+                originalSize: original.data.count, optimizedSize: displayed.count,
+                format: isPDF ? .jpeg : .png, duration: 0,
+                originalDimensions: (1, 1), optimizedDimensions: (1, 1)
+            )
+            let item = OverlayItem(
+                originalData: original.data, optimizedData: displayed, result: result,
+                formatOverrideSelection: .jpeg, sourceAppBundleID: slack, pdfPageCount: isPDF ? 1 : nil
+            )
+            let folderData = Data("unrelated".utf8)
+            XCTAssertTrue(coordinator.commitImageResult(
+                original: Data("folder".utf8), optimized: folderData, format: .jpeg, clipboardChangeCount: nil
+            ))
+            XCTAssertEqual(coordinator.lastOptimizedData, folderData)
+            let url = try await SaveCoordinator.shared.writeOverlayItem(item, to: directory)
+            XCTAssertEqual(url.pathExtension, isPDF ? "pdf" : "png")
+            XCTAssertEqual(try Data(contentsOf: url), displayed)
+        }
+    }
+
     func testFolderProcessingCannotChangeWhatUndoRestores() {
         let coordinator = coordinatorWithTrackedImage()
         XCTAssertTrue(coordinator.copyLastOptimized())

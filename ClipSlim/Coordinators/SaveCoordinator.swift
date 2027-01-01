@@ -72,7 +72,7 @@ final class SaveCoordinator {
         }
     }
 
-    func saveLastPairAs(optimizedData: Data, format: ImageFormat) {
+    func saveOverlayItemAs(_ item: OverlayItem) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -82,19 +82,26 @@ final class SaveCoordinator {
 
         guard panel.runModal() == .OK, let base = panel.url else { return }
 
-        let safeBase = safeFilenameBase(defaultName: "clipslim")
-        let optimizedURL = base.appendingPathComponent("\(safeBase)_optimized.\(format.fileExtension)")
-
         Task {
             do {
-                try await Task.detached(priority: .utility) {
-                    try optimizedData.write(to: optimizedURL, options: .atomic)
-                }.value
+                _ = try await writeOverlayItem(item, to: base)
                 log.app("Saved optimized image via Save As")
             } catch {
                 log.error("Save As failed: \(error.localizedDescription)")
             }
         }
+    }
+
+    // PDFs use a placeholder image format in the overlay's size comparison.
+    func writeOverlayItem(_ item: OverlayItem, to directory: URL) async throws -> URL {
+        let suffix = item.mediaType == .pdf ? "pdf" : item.result.format.fileExtension
+        let safeBase = safeFilenameBase(defaultName: "clipslim")
+        let url = directory.appendingPathComponent("\(safeBase)_optimized.\(suffix)")
+        let data = item.optimizedData
+        try await Task.detached(priority: .utility) {
+            try data.write(to: url, options: .atomic)
+        }.value
+        return url
     }
 
     func sanitizeFilename(_ raw: String) -> String {

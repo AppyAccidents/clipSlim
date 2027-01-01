@@ -445,11 +445,6 @@ final class AppViewModel {
         overlayService.dismiss()
     }
 
-    func saveLastPairAs() {
-        guard let optimized = processingCoordinator.lastOptimizedData else { return }
-        SaveCoordinator.shared.saveLastPairAs(optimizedData: optimized, format: processingCoordinator.lastOptimizedFormat)
-    }
-
     func applyOneOffFormatOverride(_ format: ImageFormat) {
         guard let item = overlayService.currentItem else { return }
         processingCoordinator.queueClipboardOptimization(
@@ -653,7 +648,10 @@ final class AppViewModel {
             self.processingCoordinator.copyOverlayResult(item, optimized: item.optimizedData)
         }
         overlayService.onUndo = { [weak self] in self?.undoLastOptimization() }
-        overlayService.onSaveAs = { [weak self] in self?.saveLastPairAs() }
+        overlayService.onSaveAs = { [weak self] in
+            guard let item = self?.overlayService.currentItem else { return }
+            SaveCoordinator.shared.saveOverlayItemAs(item)
+        }
         overlayService.onRemoveClipboardImage = { [weak self] in self?.removeImageFromClipboard() }
         overlayService.onApplyFormatOverride = { [weak self] format in self?.applyOneOffFormatOverride(format) }
         overlayService.onApplyResizeOverride = { [weak self] width, height in
